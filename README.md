@@ -46,7 +46,7 @@ and mirrored at [`docs/MANUAL.md`](docs/MANUAL.md).
 | **Saving** | Every action commits to `case.gleapp` immediately (SQLite WAL); notes autosave; header shows save status; timestamped snapshots in `<case>/backups/` on a timer, on close, and on demand |
 | **Review workflow** | Filter to Uncategorized and work the backlog: categorizing *is* the review step, cursor auto-advances, ↻ Refresh clears done files; flags, per-file notes, audit log of every action |
 | **Reporting** | HTML contact-sheet, CSV, JSON, **KMZ** of geolocated media (thumbnails embedded, for Google Earth), MD5 list, Project VIC round-trip, and a **LAVA** project the LEAPP family's viewer opens |
-| **Web gallery** | Filter sidebar, multi-select, keyboard categorization, docked metadata pane (single-click), filmstrip + duplicate stack, one-click export, built-in manual |
+| **Web gallery** | Filter sidebar, multi-select, keyboard categorization, docked metadata pane (single-click), filmstrip + duplicate stack, **Blur media** display toggle (`B`), one-click export, built-in manual |
 
 ---
 
@@ -616,6 +616,7 @@ folders / a JSON job, then watch processing progress, no CLI needed.
 | **Find similar** | **right-click → Find similar images**, key `F`, or the details-pane button |
 | **Scrub a video** | move the cursor left→right across a video tile: it steps through the key frames; a bar shows position |
 | View full size | **View full size** button in the details pane, or double-click a tile |
+| **Blur media** | button on the grid's top bar, or key `B`: blurs every image and video on screen (hover one to see it). Display only; the case and reports are untouched |
 | Notes | type in the details pane: autosaves ~1s after you stop |
 | Snapshot | **Save snapshot** button → timestamped copy in `<case>/backups/` |
 | Switch case | **⇤ Close case** button → snapshots, closes, returns to the launcher (recent / open / new) |

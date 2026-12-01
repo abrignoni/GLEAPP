@@ -2340,6 +2340,8 @@ document.addEventListener("keydown", e => {
   } else if (e.key.toLowerCase() === "f" && ids.length) showSimilar(ids[0]);
   else if (e.key.toLowerCase() === "h" && ids.length) openHex(ids[0]);
   else if (e.key.toLowerCase() === "i") toggleMeta();
+  else if (e.key.toLowerCase() === "b" && !e.ctrlKey && !e.metaKey && !e.altKey)
+    setBlurMedia(!document.documentElement.classList.contains("blurmedia"));
   else if (e.key.toLowerCase() === "a") {
     e.preventDefault(); state.files.forEach(f => state.sel.add(f.id)); syncSel();
   }
@@ -2494,6 +2496,17 @@ document.querySelectorAll(".fsec").forEach(sec => {
     try { localStorage.setItem(key, sec.open ? "1" : "0"); } catch (e) {}
   });
 });
+// "Blur media": display-only blur of images/videos (CSS in index.html keyed off
+// html.blurmedia). Remembered per browser; B toggles it.
+function setBlurMedia(on) {
+  document.documentElement.classList.toggle("blurmedia", on);
+  $("#btnBlurMedia").classList.toggle("on", on);
+  $("#btnBlurMedia").setAttribute("aria-pressed", on ? "true" : "false");
+  try { localStorage.setItem("gleapp.blurmedia", on ? "1" : "0"); } catch (e) {}
+}
+$("#btnBlurMedia").addEventListener("click", () =>
+  setBlurMedia(!document.documentElement.classList.contains("blurmedia")));
+try { setBlurMedia(localStorage.getItem("gleapp.blurmedia") === "1"); } catch (e) {}
 $("#ftile").addEventListener("input", () => {
   document.documentElement.style.setProperty("--tile", $("#ftile").value + "px");
   try { localStorage.setItem("gleapp.tile", $("#ftile").value); } catch (e) {}

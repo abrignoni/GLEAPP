@@ -434,6 +434,14 @@ are never changed, and nothing is stored except the on/off + strength setting,
 remembered per browser. Exported reports show the original image, not the
 lightened view.
 
+**Blur media** (button in the bar above the gallery, or the `B` key) blurs every
+image and video on screen: gallery tiles, list-view thumbnails, the details
+pane, the full-size viewer and map pop-ups. Hover one to see it unblurred. Useful
+when working with already-categorized material, e.g. finding similar media. It
+is **display only**: files, thumbnails, the case and exported reports are not
+changed (reports have their own blur setting in the Export dialog). The on/off
+setting is remembered per browser.
+
 ## 5. Selecting files
 
 | Action | Effect |
@@ -1904,6 +1912,7 @@ partition on a dual-boot disk is enough to do that.
 | `F` | find similar images to the focused file |
 | `H` | hex view of the focused file |
 | `I` | toggle the details pane |
+| `B` | blur / unblur all media on screen |
 | `A` | select all on the page |
 | `←` `→` | move the selection (gallery); scroll the columns (list view) |
 | `↑` `↓` | move between rows (list view) |

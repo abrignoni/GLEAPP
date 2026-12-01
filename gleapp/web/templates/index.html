@@ -257,6 +257,20 @@
   .modal .vwrap{position:absolute;inset:2%;display:flex;align-items:center;justify-content:center}
   .modal .vwrap img,.modal .vwrap video{max-width:100%;max-height:100%}
   .modal .vwrap img.enh,.modal .vwrap video.enh{filter:url(#vEnhFilter)}
+  /* "Blur media" (viewbar toggle / B key): display-only blur of every image and
+     video in the gallery, list, details pane, viewer and map popups. Hover one
+     to see it unblurred. Nothing on disk, in the case or in reports changes. */
+  html.blurmedia #main img,html.blurmedia #main video,
+  html.blurmedia #meta img,html.blurmedia #meta video,
+  html.blurmedia #viewer img,html.blurmedia #viewer video,
+  html.blurmedia .maplibregl-popup img{filter:blur(22px)}
+  html.blurmedia .modal .vwrap img.enh,html.blurmedia .modal .vwrap video.enh{filter:url(#vEnhFilter) blur(22px)}
+  html.blurmedia #main img:hover,html.blurmedia #main video:hover,
+  html.blurmedia #meta img:hover,html.blurmedia #meta video:hover,
+  html.blurmedia #viewer img:hover,html.blurmedia #viewer video:hover,
+  html.blurmedia .maplibregl-popup img:hover{filter:none}
+  html.blurmedia .modal .vwrap img.enh:hover,html.blurmedia .modal .vwrap video.enh:hover{filter:url(#vEnhFilter)}
+  #btnBlurMedia.on{background:var(--accent);color:#fff;border-color:var(--accent)}
   /* face-box overlay: shared by the full-size viewer and the details pane's
      video key-frame filmstrip - not scoped to .modal, since the filmstrip
      lives in the details pane instead */
@@ -785,6 +799,7 @@
         </select>
       </label>
       <label>Tile size <input type="range" id="ftile" min="90" max="280" step="10" value="150"></label>
+      <button class="btn sm" id="btnBlurMedia" title="Blur every image and video on screen (B). Hover one to see it. Display only - nothing in the case or reports changes.">Blur media</button>
       <label title="Timezone for filesystem / ingest times shown in the list and details pane. Does NOT change Captured (EXIF) times.">Timezone
         <select id="ftz"></select>
       </label>
