@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If GLEAPP helped your research, training or product, please cite it as below."
+type: software
+title: "GLEAPP: Graphics, Logs, Examination, Automated Processing, Parsing"
+authors:
+  - alias: charpy4n6
+  - given-names: Alexis
+    family-names: Brignoni
+  - name: "GLEAPP contributors"
+repository-code: "https://github.com/abrignoni/GLEAPP"
+license: MIT
+keywords:
+  - "digital forensics"
+  - "DFIR"
+  - "images"
+  - "video"

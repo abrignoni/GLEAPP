@@ -804,6 +804,21 @@ reads the **Project VIC** data model and the **NSRL RDS** (NIST). Full
 attributions and licenses: **section 20 of the manual** (`docs/MANUAL.md`, or
 **? Help** in the app).
 
+## Citing GLEAPP
+
+GLEAPP is free to use under the MIT license, and that stays the same. If GLEAPP helped your
+research, a training course, a published paper or a product, please mention it. This is a
+request. The license does not require it. Many people in the DFIR community helped build it,
+and a mention is how they see their work being used.
+
+The "Cite this repository" button on the right of the GitHub page gives the citation in APA
+and BibTeX, built from `CITATION.cff`. A plain line works too:
+
+> charpy4n6, Brignoni, A. and the GLEAPP contributors. GLEAPP: Graphics, Logs, Examination, Automated Processing, Parsing. https://github.com/abrignoni/GLEAPP
+
+Nothing here asks for more in a case report than your lab already records about the tools it
+used: the name and the version.
+
 ## License
 
 MIT. See `LICENSE`. Bundled third-party components keep their own licenses;
