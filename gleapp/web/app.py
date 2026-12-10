@@ -1410,7 +1410,8 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
             mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
             return send_file(p, mimetype=mime, conditional=True)
         cache = case.root / "views" / imaging.preview_cache_name(file_id, p.suffix)
-        if not cache.exists() and not imaging.transcode_isolated(p, cache, name=r["path"]):
+        if not cache.exists() and not imaging.transcode_isolated(p, cache,
+                                                                 name=imaging.evidence_name(r)):
             abort(415, description=f"{p.suffix or 'this file'} can't be displayed "
                   "(proprietary Apple asset / unknown codec)")
         return send_file(cache, mimetype="image/jpeg", conditional=True)

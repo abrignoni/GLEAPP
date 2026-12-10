@@ -356,14 +356,14 @@ def _process_one_at(thumb_dir, row, local: str, *, force: bool, keyframes: int,
                 upd["kind"] = sniffed
 
         if kind == "image":
-            im = imaging.load_for_processing(decode_path, name=path)   # Pillow/HEIC/KTX
+            im = imaging.load_for_processing(decode_path, name=imaging.evidence_name(row))
             try:
                 upd.update(perceptual_hashes(im))
                 meta = extract_image(decode_path, im)
                 upd.update({k: v for k, v in meta.items() if v is not None})
                 # "captured" is EXIF/embedded only - never a filesystem time
                 upd["created_dt"] = keep_dt(meta.get("created_dt"))
-                thumb = make_image_thumb(path, thumb_dir, im)
+                thumb = make_image_thumb(path, thumb_dir, im, replace=force)
                 if thumb:
                     upd["thumb"] = thumb
                 if screen:

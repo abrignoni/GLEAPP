@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 
 import cv2
@@ -31,21 +32,29 @@ def _thumb_name(path: str, suffix: str = "") -> str:
     return f"{h}.jpg"
 
 
-def make_image_thumb(src: str | Path, thumb_dir: Path, img: Image.Image | None = None) -> str | None:
-    """Write a JPEG thumbnail for an image; return its filename (relative)."""
+def make_image_thumb(src: str | Path, thumb_dir: Path, img: Image.Image | None = None,
+                     *, replace: bool = False) -> str | None:
+    """Write a JPEG thumbnail for an image; return its filename (relative).
+
+    The name comes from ``src``, so an existing thumbnail is kept unless ``replace``:
+    a forced pass after a decoder fix must not keep the picture the old decode made.
+    A replacement is written beside it first, so a failed one leaves the old in place."""
     thumb_dir.mkdir(parents=True, exist_ok=True)
     name = _thumb_name(str(src))
     dest = thumb_dir / name
-    if dest.exists():
+    if dest.exists() and not replace:
         return name
+    part = dest.with_name(dest.name + ".part")
     try:
         im = img if img is not None else imaging.load_any(src)
         im = _flatten(ImageOps.exif_transpose(im))
         im.thumbnail(THUMB_SIZE, Image.LANCZOS)
-        im.save(dest, "JPEG", quality=82)
+        im.save(part, "JPEG", quality=82)
+        os.replace(part, dest)
         return name
     except Exception:
-        return None
+        part.unlink(missing_ok=True)
+        return name if dest.exists() else None
 
 
 def _frame_to_pil(frame: np.ndarray) -> Image.Image:

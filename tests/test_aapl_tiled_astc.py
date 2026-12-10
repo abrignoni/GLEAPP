@@ -3,6 +3,7 @@ pixel from its own block, in both bit orders, and a cut-short tiled file is refu
 
 import random
 import struct
+from pathlib import Path
 
 import pytest
 
@@ -146,3 +147,75 @@ def test_linear_length_needs_word_12_clear(tmp_path):
     path = tmp_path / "ABC@3x.ktx"
     path.write_bytes(_aapl(w, h, b"".join(_void(*c) for c in colours), 2))
     assert _decode_ktx1(path) is None
+
+
+@pytest.mark.parametrize("fmt", ["zip", "tar"])
+@pytest.mark.parametrize("stage", [False, True])
+def test_a_snapshot_from_an_archive_is_untiled_in_the_order_its_evidence_name_gives(
+        tmp_path, fmt, stage):
+    """An archive member is copied (staged, or on demand) under a digest name, so its
+    @2x has to come from the name it had in the evidence, for processing, for the
+    thumbnail a forced pass rewrites, and for the full-size view."""
+    # pylint: disable=import-outside-toplevel,too-many-locals
+    import tarfile
+    import zipfile
+    from gleapp.case import open_case, parse_source_spec
+    from gleapp.hashing import perceptual_hashes
+    from gleapp.pipeline import ingest_sources, process
+    from gleapp.web.app import create_app
+
+    w, h = 132, 260
+    _bx, _by, colours = _blocks(w, h, 15)
+    data = _aapl(w, h, _tiled_payload(w, h, colours, True), 1)
+    member = "private/var/mobile/Library/SplashBoard/Snapshots/sceneID/ABC@2x.ktx"
+    zpath = tmp_path / f"extraction.{fmt}"
+    if fmt == "zip":
+        with zipfile.ZipFile(zpath, "w") as z:
+            z.writestr(member, data)
+    else:
+        src = tmp_path / "tarsrc" / member
+        src.parent.mkdir(parents=True)
+        src.write_bytes(data)
+        with tarfile.open(zpath, "w") as t:
+            t.add(tmp_path / "tarsrc" / "private", arcname="private")
+    named = tmp_path / "named" / "ABC@2x.ktx"
+    named.parent.mkdir()
+    named.write_bytes(data)
+
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    sources, _ = parse_source_spec(str(zpath))
+    sources[0].stage = stage
+    ingest_sources(case, sources)
+    process(case, workers=1, keyframes=0, screen=False, similar=False)
+    rows = [r for r in case.db.iter_files() if r["orig_name"] == "ABC@2x.ktx"]
+    assert len(rows) == 1
+    row = rows[0]
+    assert Path(row["path"]).name != "ABC@2x.ktx"     # the copy's name lost the scale
+    assert row["error"] is None, row["error"]
+
+    right = perceptual_hashes(imaging.load_for_processing(named, name="ABC@2x.ktx"))
+    wrong = perceptual_hashes(imaging.load_for_processing(named, name=row["path"]))
+    assert right != wrong                               # the order does show in the hashes
+    assert {k: row[k] for k in right} == right
+
+    # A case processed by an older decoder keeps its thumbnail through a normal
+    # pass; a forced pass writes the one the right decode makes.
+    thumb = Path(case.thumb_dir) / row["thumb"]
+    made = thumb.read_bytes()
+    thumb.write_bytes(b"left by an older decoder")
+    process(case, workers=1, keyframes=0, screen=False, similar=False)
+    assert thumb.read_bytes() == b"left by an older decoder"
+    process(case, force=True, workers=1, keyframes=0, screen=False, similar=False)
+    assert thumb.read_bytes() == made
+    file_id = row["id"]
+    case.close()
+
+    cl = create_app(None).test_client()
+    assert cl.post("/api/case/open", json={"path": str(tmp_path / "case")}).status_code == 200
+    r = cl.get(f"/view/{file_id}")
+    assert r.status_code == 200
+    right_view, wrong_view = tmp_path / "right.jpg", tmp_path / "wrong.jpg"
+    assert imaging.transcode_isolated(named, right_view, name="ABC@2x.ktx")
+    assert imaging.transcode_isolated(named, wrong_view, name=str(Path(row["path"]).name))
+    assert right_view.read_bytes() != wrong_view.read_bytes()
+    assert r.data == right_view.read_bytes()
