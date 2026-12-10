@@ -128,6 +128,18 @@ def _image_scale(name: str | None) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def evidence_name(row) -> str | None:
+    """The file name a row had in the evidence, for a decoder that reads it.
+
+    A copy out of a zip, tar, image or logical source is named by a digest of its
+    member path (``archive._digest_name``), so ``path`` loses the ``@2x`` that picks
+    a snapshot's tile order. ``orig_name`` keeps it; a folder row has none and its
+    ``path`` is the evidence file itself."""
+    keys = row.keys()
+    name = row["orig_name"] if "orig_name" in keys else None
+    return name or (row["path"] if "path" in keys else None)
+
+
 def _aapl_astc44_raster(data: bytes, w: int, h: int, word12: int,
                         scale: int | None) -> bytes | None:
     """ASTC 4x4 blocks of an AAPL texture in raster order, or None for a length
@@ -437,8 +449,9 @@ def describe_failure(path: str | Path, exc: Exception) -> str:
 RISKY_EXTS = {".ktx", ".ktx2", ".dds", ".pvr", ".astc"}
 
 # Bump when a GPU-texture decode changes, so a case keeps no preview the older
-# decoder made (2: tiled ASTC 4x4 in AAPL snapshots is untiled).
-TEXTURE_PREVIEW_VERSION = 2
+# decoder made (2: tiled ASTC 4x4 in AAPL snapshots is untiled; 3: a staged @2x
+# snapshot is untiled in its own order, read from the evidence name).
+TEXTURE_PREVIEW_VERSION = 3
 
 
 def preview_cache_name(file_id: int, suffix: str) -> str:
