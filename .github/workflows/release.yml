@@ -55,7 +55,10 @@ jobs:
           # at which point this leg has to go and Intel users need Rosetta or a local build.
           - os: macos-15-intel
             platform: macos
-          - os: ubuntu-latest
+          # Named, not ubuntu-latest: a Linux build is only sure to start where glibc is at
+          # least the version of the image that made it. The footer and the README promise Ubuntu 24.04's 2.39, and ubuntu-latest
+          # had moved to 26.04 by the v2026.5.6 release.
+          - os: ubuntu-24.04
             platform: linux
     runs-on: ${{ matrix.os }}
     # Room for a SignPath request on Windows to wait for an approval.

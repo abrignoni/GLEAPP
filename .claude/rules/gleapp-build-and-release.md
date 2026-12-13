@@ -68,10 +68,11 @@ the hardened runtime (`packaging/entitlements.plist`), then signs, notarises and
 the `.dmg`, when the `MACOS_*` secrets are set. A tag refuses to publish without them; a
 dispatched rehearsal builds unsigned. The signed bundle is smoke-tested again, because the
 hardened runtime is what breaks a frozen app and the first smoke test ran the unsigned
-one-folder build. Linux: the one-folder build runs; no AppImage yet, since an AppImage
-needs a `.desktop` file of its own. Windows on ARM needs a CI leg on an ARM runner (the
-release's asset name already carries the architecture); check that runner's availability
-and billing for this repository's visibility before adding it. Windows and macOS ship
+one-folder build. Linux: the one-folder build runs, made on `ubuntu-24.04` by name in both
+workflows, because the footer and the README promise its glibc 2.39 and `ubuntu-latest` had
+moved to 26.04 by the v2026.5.6 release (run 40569332075); no AppImage yet. Windows on ARM
+needs a CI leg on an ARM runner (the release's asset name already carries the
+architecture); check that runner's availability and billing for this repository's visibility before adding it. Windows and macOS ship
 `packaging/gleapp.ico` and `packaging/gleapp.icns`.
 
 ## Windows signing with SignPath

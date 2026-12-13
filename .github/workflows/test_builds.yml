@@ -45,7 +45,8 @@ jobs:
         # macos-15-intel is the Intel Mac leg. macos-latest is Apple silicon, and
         # release.yml ships both, so both are built here; macos-13 was retired on
         # 2025-12-04 and GitHub drops x86_64 macOS when macos-15-intel retires in 2027.
-        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-latest]
+        # Linux is the image release.yml names, which sets the glibc the build needs.
+        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout code
