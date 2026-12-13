@@ -9,7 +9,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, hashdb, lava, report
+from . import __version__, hashdb, lava, leapphistory, report
 from .case import carry_options, image_set_source, open_case, parse_source_spec
 from .pipeline import DEFAULT_WORKERS_CAP, default_workers, ingest_sources, process
 from .similar import find_similar
@@ -921,6 +921,7 @@ def cmd_report(args: argparse.Namespace) -> int:
                                      thumbs=args.lava_thumbs, link=args.link,
                                      maps=not args.no_maps,
                                      keyframes=not args.no_keyframes, progress=prog))
+        leapphistory.record_report(made[-1])
     for m in made:
         _p(f"  wrote {m}")
     for n in notes:

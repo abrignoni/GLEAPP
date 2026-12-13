@@ -1498,6 +1498,13 @@ want, or current selection) and one or more **formats**:
 | Project VIC JSON | the original VIC file with Category and Comments written back (Tags and Series are left as the file had them), keyed by MediaID and MD5 (VIC cases); Uncategorized and the categories you added are written as `null` |
 | LAVA report | a project folder LAVA opens: the media, a location map for each geolocated file the basemap covers and an overview map drawn offline from the basemap you imported (§19), the video key frames, and the artifact tables. Takes minutes rather than seconds, so it runs as a job and the bar at the bottom follows it |
 
+A finished LAVA report is also added to the history the LEAPPs share, so LAVA lists
+it on its welcome page with the other LEAPPs' reports. That history is off until you
+turn it on in the settings of iLEAPP, ALEAPP, RLEAPP, VLEAPP or DLEAPP. The entry is
+the report's path, the time, and GLEAPP's name and version, kept in the settings
+folder the LEAPPs share (`%APPDATA%\LEAPP` on Windows). **Clear All History** in any
+of those five removes it.
+
 Each part of the dialog (Which files, Format, Media, Maps, Report header,
 Fields under each image) is a box you can fold by clicking its heading.
 **Which files** and **Fields under each image** start open; the rest start
@@ -1932,7 +1939,9 @@ for it, which the Windows **Diagnostic data** setting governs in part and an
 application cannot turn off. `gleapp web` in your own browser does not use
 WebView2. Ingested
 evidence is only ever read; all output is written inside the case folder and
-the per-user config / hash store under `%APPDATA%` and `%LOCALAPPDATA%`.
+the per-user config / hash store under `%APPDATA%` and `%LOCALAPPDATA%`, with one
+exception: when the history the LEAPPs share is on, the path of each finished LAVA
+report is added to it (§14).
 Examiner actions (categorize, snapshot, import, re-match, VIC import,
 **hash-stash add / merge / clear**) are recorded in the case audit log for
 defensibility. GLEAPP does not bundle, and cannot identify, any illegal

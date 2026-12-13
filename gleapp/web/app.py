@@ -28,7 +28,7 @@ from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 from werkzeug.exceptions import HTTPException
 
 from .. import (appconfig, archive, backup, basemaps, categories, docmedia, exocache, flags,
-               lava, provenance, regions, relink, report, savedset)
+               lava, leapphistory, provenance, regions, relink, report, savedset)
 from ..case import image_set_source, open_case, parse_source_spec
 from ..db import FILE_PATH_SQL, ORIGINS, TOOL_ACTOR
 from ..facematch import find_matching_faces
@@ -3128,6 +3128,7 @@ def _write_reports(case, fmts, out, tag, where, label, *, header, fields,
             stage_cb("Building the LAVA report…")
         made.append(str(lava.export_lava(case, out / f"lava{tag}", where,
                                          maps=maps, tz_name=tz, progress=progress)))
+        leapphistory.record_report(made[-1])
     return made
 
 
