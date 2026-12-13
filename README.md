@@ -62,7 +62,17 @@ for Python, and no toolchain.
 | macOS, Apple silicon | `-macos-arm64.dmg` |
 | macOS, Intel | `-macos-x64.dmg` |
 | Linux, 64-bit | `-linux-x64.tar.gz`, built on Ubuntu 24.04 so it needs glibc 2.39 or newer |
+| Debian, Ubuntu, 64-bit | `-linux-x64.deb`, the same build, so glibc 2.39 or newer too |
+| Fedora and other RPM-based Linux, 64-bit | `-linux-x64.rpm`, the same build, so glibc 2.39 or newer too |
 
+The `.deb` and the `.rpm` put `gleapp` on the PATH and add a menu entry that runs
+`gleapp web`, the interface in your browser, in a terminal. Install one with your package
+manager, from the folder you downloaded it to:
+
+```bash
+sudo apt install ./GLEAPP-<version>-linux-x64.deb
+sudo dnf install ./GLEAPP-<version>-linux-x64.rpm
+```
 
 The macOS disk images are signed with a Developer ID and notarised by Apple, so they
 open without a warning.
@@ -161,6 +171,7 @@ python packaging/build.py exe               # phase 1 -> dist/GLEAPP/  (one-fold
 python packaging/build.py exe --onefile     # phase 1 -> one file in dist/  (what Windows releases ship; no installer from this)
 python packaging/build.py installer         # phase 2, Windows -> dist/GLEAPP-Setup-<version>.exe (needs Inno Setup)
 python packaging/build.py installer         # phase 2, macOS -> dist/GLEAPP-<version>.dmg around dist/GLEAPP.app
+python packaging/build.py linux-packages    # Linux -> .deb and .rpm around dist/GLEAPP/ (needs dpkg-deb and rpmbuild)
 python packaging/build.py all               # both phases, for unsigned local builds
 ```
 
@@ -678,7 +689,7 @@ gleapp/
   web/app.py    Flask gallery + case-management API  (templates/ + static/)
 packaging/
   gleapp.spec       PyInstaller spec
-  build.py         two-phase build driver, any OS (exe, then installer)
+  build.py         two-phase build driver, any OS (exe, then installer), and the .deb and .rpm
   installer.iss    Inno Setup installer script
 ```
 

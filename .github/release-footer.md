@@ -9,6 +9,8 @@
 | macOS, Apple silicon | `-macos-arm64.dmg` |
 | macOS, Intel | `-macos-x64.dmg` |
 | Linux, 64-bit | `-linux-x64.tar.gz` |
+| Debian or Ubuntu with glibc 2.39 or newer, 64-bit | `-linux-x64.deb` |
+| Fedora or another RPM-based Linux with glibc 2.39 or newer, 64-bit | `-linux-x64.rpm` |
 
 **On Windows the zip holds the whole program as one file, `GLEAPP.exe`**, which can be put
 wherever you like; there is no installer any more. If an earlier release's installer put
@@ -50,6 +52,18 @@ The build is made on Ubuntu 24.04, so it needs glibc 2.39 or newer and will not 
 an older distribution. The native desktop window needs a GTK or Qt webview toolkit that
 pip does not install, and CI does not exercise it, so `gleapp web` in a browser is the
 tested path there.
+
+The `.deb` and the `.rpm` hold the same build as the `.tar.gz` and refuse to install where
+glibc is older. They put `gleapp` on the PATH and add a menu entry that runs `gleapp web`
+in a terminal. Install one from the folder you downloaded it to:
+
+```bash
+sudo apt install ./GLEAPP-<version>-linux-x64.deb
+sudo dnf install ./GLEAPP-<version>-linux-x64.rpm
+```
+
+Before a release is made, the `.deb` is installed and run on Ubuntu 24.04 and the `.rpm` on
+the current Fedora. Remove them with `sudo apt remove gleapp` or `sudo dnf remove gleapp`.
 
 ## Code signing policy
 

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=GLEAPP
+GenericName=Media forensics triage
+Comment=Triage large sets of images and video, in your browser
+Exec=gleapp web
+Icon=gleapp
+Terminal=true
+Categories=Utility;
+Keywords=forensics;images;video;triage;exif;hash;

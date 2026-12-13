@@ -9,6 +9,8 @@ spec on every build.
     python packaging/build.py installer         phase 2: Windows dist/GLEAPP-Setup-<v>.exe, macOS dist/GLEAPP-<v>.dmg
     python packaging/build.py installer --sign-tool NAME
                                                 Windows: Inno Setup signs the installer and the uninstaller
+    python packaging/build.py linux-packages    Linux: dist/gleapp_<v>_<arch>.deb and dist/gleapp-<v>-1.<arch>.rpm
+                                                around dist/GLEAPP/ (dpkg-deb, rpmbuild)
     python packaging/build.py all               both phases, unsigned; refuses --sign-tool and --onefile
     python packaging/build.py verify PATH ...   a signature is present and valid; --subject checks the signer
 
@@ -68,10 +70,11 @@ the hardened runtime (`packaging/entitlements.plist`), then signs, notarises and
 the `.dmg`, when the `MACOS_*` secrets are set. A tag refuses to publish without them; a
 dispatched rehearsal builds unsigned. The signed bundle is smoke-tested again, because the
 hardened runtime is what breaks a frozen app and the first smoke test ran the unsigned
-one-folder build. Linux: the one-folder build runs; no AppImage yet, since an AppImage
-needs a `.desktop` file of its own. Windows on ARM needs a CI leg on an ARM runner (the
-release's asset name already carries the architecture); check that runner's availability
-and billing for this repository's visibility before adding it. Windows and macOS ship
+one-folder build. Linux: the one-folder build runs, made on `ubuntu-24.04` by name in both
+workflows, because the footer and the README promise its glibc 2.39 and `ubuntu-latest` had
+moved to 26.04 by the v2026.5.6 release (run 40569332075); no AppImage yet. Windows on ARM
+needs a CI leg on an ARM runner (the release's asset name already carries the
+architecture); check that runner's availability and billing for this repository's visibility before adding it. Windows and macOS ship
 `packaging/gleapp.ico` and `packaging/gleapp.icns`.
 
 ## Windows signing with SignPath
@@ -100,3 +103,32 @@ approval of each request, which shows the branch and commit it came from. The ow
 further: rulesets restricting who creates `v*` tags, and a `release` environment admitting
 only those refs, holding the token, with `environment: release` on the build job. Only the
 owner can create environments and rulesets on this personal-account repository.
+
+## Native Linux packages
+
+`build.py linux-packages` wraps the folder build the Linux leg made, unchanged: it goes to
+`/usr/lib/gleapp/`, `/usr/bin/gleapp` is a relative symlink to the `GLEAPP` in it, plus
+`packaging/linux/gleapp.desktop`, the icons, the licence and the build's `NOTICES.txt`. A
+`-dev` version becomes `~dev` in both. It is ALEAPP's version (abrignoni/ALEAPP#1890) fitted
+to this driver, based on the packages 9M2PJU proposed in #334.
+
+The menu entry runs `gleapp web` in a terminal. The Linux build bundles no GUI toolkit, so
+`gleapp` alone, started with no terminal, exits 1 with its reason on stderr, which a menu
+does not show.
+
+Both packages require the glibc of the machine that makes them (`build_glibc`), which is
+the build's own floor only while `linux-packages` and the Linux build name the same image.
+A test compares the two in both workflows.
+
+rpmbuild strips ELF files, makes a debuginfo package and scans for automatic Requires and
+Provides by default. In #334 the stripped `.rpm` installed about 81 MB smaller than the
+`.deb`. The spec turns all of that off, and `packaging/check_linux_packages.sh` compares each
+installed tree with `dist/GLEAPP` and fails a `.rpm` that lists any `.so` under Provides.
+
+In both workflows the packages are their own `linux-packages` job, fed the folder build as a
+tar (an artifact zip drops the executable bit and the symlinks); in `release.yml` that tar is
+the release's own `.tar.gz`. The check script installs the `.deb` on the runner with apt and
+the `.rpm` with dnf in a `fedora:latest` container, runs `--version` and `--selfcheck`, and
+removes both. In `release.yml` the release job needs `linux-packages` but runs when only
+`build` succeeded, with a warning, so a packaging failure leaves the two files out and never
+stops a release.

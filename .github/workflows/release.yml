@@ -55,7 +55,10 @@ jobs:
           # at which point this leg has to go and Intel users need Rosetta or a local build.
           - os: macos-15-intel
             platform: macos
-          - os: ubuntu-latest
+          # Named, not ubuntu-latest: a Linux build is only sure to start where glibc is at
+          # least the version of the image that made it. The footer and the README promise Ubuntu 24.04's 2.39, and ubuntu-latest
+          # had moved to 26.04 by the v2026.5.6 release.
+          - os: ubuntu-24.04
             platform: linux
     runs-on: ${{ matrix.os }}
     # Room for a SignPath request on Windows to wait for an approval.
@@ -409,9 +412,76 @@ jobs:
           path: assets/*
           if-no-files-found: error
 
-  release:
+  # The .deb and the .rpm wrap the folder build the Linux leg smoke-tested and archived as
+  # its .tar.gz, then are installed and run (the .deb on the runner, the .rpm in a Fedora
+  # container) before they become assets. A failure here leaves them out of the release; it
+  # does not stop it.
+  linux-packages:
     needs: build
-    if: github.ref_type == 'tag'
+    name: linux packages
+    # The image of the Linux build: the packages require the glibc of the machine that
+    # makes them, so this name and the build's must stay the same.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Packaging tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q rpm desktop-file-utils
+
+      - name: Download the Linux asset
+        uses: actions/download-artifact@v4
+        with:
+          name: assets-ubuntu-24.04
+          path: linux-asset
+
+      - name: Build the .deb and the .rpm
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -C dist -xzf linux-asset/GLEAPP-*-linux-x64.tar.gz
+          python packaging/build.py linux-packages
+          VERSION="$(python -c "import sys; sys.path.insert(0, 'packaging'); import build; print(build.read_version())")"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Install and run both packages
+        shell: bash
+        run: bash packaging/check_linux_packages.sh "$VERSION"
+
+      # Named as the .tar.gz beside them; the Architecture field inside stays the
+      # distribution's own.
+      - name: Name the assets
+        shell: bash
+        run: |
+          mkdir -p assets
+          ARCH="$(echo "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')"
+          STEM="GLEAPP-$VERSION-linux-$ARCH"
+          mv dist/gleapp_*.deb "assets/$STEM.deb"
+          mv dist/gleapp-*.rpm "assets/$STEM.rpm"
+          ls -l assets/
+
+      - name: Upload the assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: assets-linux-packages
+          path: assets/*
+          if-no-files-found: error
+
+  # Waits for the native packages but needs only the build: without the packages the
+  # release is still made, and says so.
+  release:
+    needs: [build, linux-packages]
+    if: always() && github.ref_type == 'tag' && needs.build.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -425,6 +495,11 @@ jobs:
           path: assets
           pattern: assets-*
           merge-multiple: true
+
+      - name: Say when the native Linux packages are missing
+        if: needs.linux-packages.result != 'success'
+        shell: bash
+        run: echo "::warning::the linux-packages job ended '${{ needs.linux-packages.result }}'; this draft release has no .deb and no .rpm"
 
       # An examiner who downloads a forensic tool should be able to check that what
       # they got is what was built. The file is generated here, over the assets as

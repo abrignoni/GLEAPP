@@ -45,7 +45,8 @@ jobs:
         # macos-15-intel is the Intel Mac leg. macos-latest is Apple silicon, and
         # release.yml ships both, so both are built here; macos-13 was retired on
         # 2025-12-04 and GitHub drops x86_64 macOS when macos-15-intel retires in 2027.
-        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-latest]
+        # Linux is the image release.yml names, which sets the glibc the build needs.
+        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout code
@@ -219,4 +220,73 @@ jobs:
             dist/GLEAPP.exe
             dist/GLEAPP.app/
             dist/GLEAPP-*.dmg
+          if-no-files-found: error
+
+      # The .deb and the .rpm are made in their own job from this folder build, as in
+      # release.yml. A tar keeps the executable bit and the symlinks, which an artifact zip
+      # drops.
+      - name: Linux, hand the folder build to the native packages job
+        if: runner.os == 'Linux'
+        shell: bash
+        run: tar -C dist -czf linux-folder.tar.gz GLEAPP
+
+      - name: Linux, upload the folder build
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-folder
+          path: linux-folder.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  # The steps release.yml's linux-packages job runs: build both packages from the folder
+  # build above, install each where its users would (the .deb on Ubuntu 24.04, the .rpm in a
+  # Fedora container), run it, and remove it.
+  linux-packages:
+    needs: build
+    name: linux packages
+    # The image of the Linux build: the packages require the glibc of the machine that
+    # makes them, so this name and the build's must stay the same.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Packaging tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q rpm desktop-file-utils
+
+      - name: Download the folder build
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-folder
+
+      - name: Build the .deb and the .rpm
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -C dist -xzf linux-folder.tar.gz
+          python packaging/build.py linux-packages
+          VERSION="$(python -c "import sys; sys.path.insert(0, 'packaging'); import build; print(build.read_version())")"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Install and run both packages
+        shell: bash
+        run: bash packaging/check_linux_packages.sh "$VERSION"
+
+      - name: Upload the packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: gleapp-linux-packages-test
+          path: |
+            dist/gleapp_*.deb
+            dist/gleapp-*.rpm
+          retention-days: 14
           if-no-files-found: error
