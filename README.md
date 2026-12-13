@@ -442,7 +442,8 @@ in one file against 3.8 MB from thumbnails.
 When the LEAPPs' shared history is on (it is off until you turn it on in another
 LEAPP's settings), a finished LAVA report is added to it, so it is listed on LAVA's
 welcome page with the other LEAPPs' reports. Only the report's path, the time and
-GLEAPP's name and version are recorded, on this computer.
+GLEAPP's name and version are recorded, in the settings folder the LEAPPs share
+(`%APPDATA%\LEAPP` on Windows).
 
 An examiner can tag rows in LAVA and cut a subset project from the tags. That works
 on a GLEAPP report unchanged, and the subset records the source database's SHA-256,

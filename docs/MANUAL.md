@@ -1501,7 +1501,9 @@ want, or current selection) and one or more **formats**:
 A finished LAVA report is also added to the history the LEAPPs share, so LAVA lists
 it on its welcome page with the other LEAPPs' reports. That history is off until you
 turn it on in the settings of iLEAPP, ALEAPP, RLEAPP, VLEAPP or DLEAPP. The entry is
-the report's path, the time, and GLEAPP's name and version, kept on this computer.
+the report's path, the time, and GLEAPP's name and version, kept in the settings
+folder the LEAPPs share (`%APPDATA%\LEAPP` on Windows). **Clear All History** in any
+of those five removes it.
 
 Each part of the dialog (Which files, Format, Media, Maps, Report header,
 Fields under each image) is a box you can fold by clicking its heading.
