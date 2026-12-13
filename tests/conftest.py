@@ -37,6 +37,9 @@ def _isolate_user_config(tmp_path_factory):
         # examiner who keeps their stash on a shared drive would otherwise have
         # the suite write into it.
         mp.delenv("GLEAPP_STASH_PATH", raising=False)
+        # A LAVA report is added to the recent reports the LEAPPs share when this
+        # machine has that list turned on, so the suite gets a folder of its own.
+        mp.setenv("GLEAPP_LEAPP_DIR", str(tmp_path_factory.mktemp("leapp-shared")))
         from gleapp import hashstore, stash
         hashstore.close()  # drop anything opened while collecting modules
         stash.close()

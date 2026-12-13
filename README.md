@@ -439,6 +439,11 @@ Use it for a report meant to travel: LAVA's tagged-rows HTML digest embeds every
 media cell as base64 at full size, so 100 tagged 3.5 MB photographs is about 467 MB
 in one file against 3.8 MB from thumbnails.
 
+When the LEAPPs' shared history is on (it is off until you turn it on in another
+LEAPP's settings), a finished LAVA report is added to it, so it is listed on LAVA's
+welcome page with the other LEAPPs' reports. Only the report's path, the time and
+GLEAPP's name and version are recorded, on this computer.
+
 An examiner can tag rows in LAVA and cut a subset project from the tags. That works
 on a GLEAPP report unchanged, and the subset records the source database's SHA-256,
 the tags, per-artifact counts, and whether the tagged rows still hash to what they
@@ -684,6 +689,7 @@ gleapp/
                 (Content Credentials reader), copied in verbatim with their
                 provenance in vendored.json
   appconfig.py  per-user config (recent cases) in %APPDATA%\GLEAPP
+  leapphistory.py  adds a LAVA report to the recent reports the LEAPPs share (opt-in)
   cli.py        argparse CLI
   desktop.py    pywebview shell (the PyInstaller entry point)
   web/app.py    Flask gallery + case-management API  (templates/ + static/)
