@@ -25,9 +25,12 @@ from source; the README has the steps.
 The macOS disk images are signed with a Developer ID and notarised by Apple, so they
 open without a warning.
 
-The Windows binaries are not signed yet, so SmartScreen says "Windows protected your
-PC" the first time. Choose More info, then Run anyway. If you would rather not clear a
-warning, run from source instead; the README has the steps.
+`GLEAPP.exe` on Windows is signed, and Windows shows Alexis Brignoni as its publisher.
+SmartScreen may still say "Windows protected your PC" while a release is new. Check that
+the publisher is that name, then choose More info and Run anyway.
+
+If you would rather not clear a warning, run from source instead; the README has the
+steps.
 
 ## Verify what you downloaded
 
