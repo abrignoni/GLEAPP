@@ -77,11 +77,11 @@ sudo dnf install ./GLEAPP-<version>-linux-x64.rpm
 The macOS disk images are signed with a Developer ID and notarised by Apple, so they
 open without a warning.
 
-**The Windows binaries are not signed yet**, so the first launch warns.
-On Windows, SmartScreen says "Windows protected your PC".
-Choose More info, then Run anyway. Releases will be signed through SignPath once its
-certificate is in place; see [Code signing policy](#code-signing-policy). Running from
-source, below, needs no warning cleared.
+Windows releases after v2026.5.9 are signed, and Windows shows Alexis Brignoni as the
+publisher; see [Code signing policy](#code-signing-policy). SmartScreen may still say
+"Windows protected your PC" while a release is new. Check that the publisher is that name,
+then choose More info and Run anyway. v2026.5.9 and earlier are not signed, so they always
+warn. Running from source, below, needs no warning cleared.
 
 There is no Windows installer any more. If an earlier release's installer put GLEAPP in
 Program Files, uninstall it from Settings, Apps; cases and settings live elsewhere and
@@ -183,7 +183,7 @@ checks a signature is present and valid before anything is uploaded. The install
 version is read from `gleapp/__init__.py`, so it cannot drift from the app. Phase 1 on
 macOS also produces `dist/GLEAPP.app`, unsigned; sign it with `codesign` before phase 2.
 A Linux AppImage is not wired up yet. Windows releases ship neither the folder nor the
-installer but the `--onefile` build, signed by SignPath in `release.yml`; the installer
+installer but the `--onefile` build, signed in `release.yml`; the installer
 remains for local builds.
 
 The Linux build is made on Ubuntu 24.04, so it needs glibc 2.39 or newer and will not
@@ -746,22 +746,19 @@ python tools/make_test_media.py test_media
 
 ## Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by
-[SignPath Foundation](https://signpath.org/).
-
-The Windows builds are not signed yet. GLEAPP is applying to SignPath Foundation's free code
-signing program for open source projects, and this policy applies to every Windows release
-signed under it.
+Windows releases after v2026.5.9 are signed with
+[Azure Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/), Microsoft's
+signing service. The publisher Windows shows is Alexis Brignoni, the maintainer of the LEAPPs.
 
 The Windows executables attached to
 [GitHub Releases](https://github.com/abrignoni/GLEAPP/releases) are built from this
-repository by GitHub Actions, on GitHub-hosted runners
-([`release.yml`](.github/workflows/release.yml)). Under this policy, SignPath signs only
-what that workflow built. The macOS disk images are signed separately, with an Apple
-Developer ID, and notarised by Apple.
+repository by GitHub Actions, on GitHub-hosted runners, and signed in the same run
+([`release.yml`](.github/workflows/release.yml)). In this repository
+only the `signing` environment can use the certificate, from `main` or a version tag. The
+macOS disk images are signed separately, with an Apple Developer ID, and notarised by Apple.
 
-SignPath signs `GLEAPP.exe`, the single-file program in the portable zip. Third-party files
-packed inside it are not signed on their own.
+What is signed is `GLEAPP.exe`, the single-file program in the portable zip. Third-party
+files packed inside it are not signed on their own.
 
 ### Team roles
 
@@ -773,7 +770,7 @@ packed inside it are not signed on their own.
   [@Johann-PLW](https://github.com/Johann-PLW)
 
 Changes proposed by people who are not committers are reviewed by a committer before they
-are merged. Every release signing request is approved by an approver.
+are merged. A release is built as a draft, and an approver publishes it.
 
 ### Privacy policy
 

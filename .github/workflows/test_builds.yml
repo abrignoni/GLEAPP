@@ -6,7 +6,7 @@ name: Test builds
 # platform ships: the single-file GLEAPP.exe on Windows, whose window is then opened, and
 # the one-folder build elsewhere, with each macOS leg going on to the .dmg so phase 2 and
 # the version pass-through are exercised somewhere real. Nothing here is signed: signing
-# is release.yml's, with SignPath. Artifacts are uploaded for inspection; nothing here is
+# is release.yml's. Artifacts are uploaded for inspection; nothing here is
 # a release.
 #
 # Advisory rather than required, so a paths filter is fine here, and it deliberately
