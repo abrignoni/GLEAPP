@@ -219,14 +219,24 @@ jobs:
           TEAM: ${{ secrets.MACOS_TEAM_ID }}
         run: |
           APP=dist/GLEAPP.app
+          # Every signature asks Apple's server for a timestamp. One that does not answer
+          # would fail the whole build, so each file gets three tries.
+          sign() {
+            for try in 1 2 3; do
+              codesign --force --timestamp --options runtime --sign "$ID" "$@" && return 0
+              echo "::warning::codesign failed on try $try: ${*: -1}"
+              sleep 20
+            done
+            echo "::error::codesign failed three times: ${*: -1}"
+            return 1
+          }
           find "$APP/Contents" -type f ! -path "$APP/Contents/MacOS/GLEAPP" -print0 |
             while IFS= read -r -d '' f; do
               if file -b "$f" | grep -q 'Mach-O'; then
-                codesign --force --timestamp --options runtime --sign "$ID" "$f"
+                sign "$f" < /dev/null
               fi
             done
-          codesign --force --timestamp --options runtime \
-            --entitlements packaging/entitlements.plist --sign "$ID" "$APP"
+          sign --entitlements packaging/entitlements.plist "$APP"
           codesign --verify --strict --deep --verbose=2 "$APP"
           python packaging/build.py verify "$APP" --subject "$TEAM"
 
