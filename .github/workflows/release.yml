@@ -345,7 +345,7 @@ jobs:
         shell: bash
     steps:
       - name: Fetch the unsigned zip
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           name: unsigned-windows-latest
           path: zips
@@ -377,7 +377,7 @@ jobs:
         run: cd program && 7z u ../zips/GLEAPP-*-windows-x64-portable.zip GLEAPP.exe
 
       - name: Upload the signed zip
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: signed-windows
           path: zips/*
@@ -425,7 +425,9 @@ jobs:
           GOT="$(program/GLEAPP.exe --version)"
           echo "--version -> '$GOT'"
           [ "$GOT" = "$WANT" ] || { echo "::error::expected '$WANT'"; exit 1; }
-          python -m pip install --only-binary=:all: pillow
+          # Pinned by hash: this job uploads the file the release ships.
+          echo "pillow==13.0.0 --hash=sha256:ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b" > pillow.txt
+          python -m pip install --only-binary=:all: --require-hashes -r pillow.txt
           python -c 'from PIL import Image; Image.new("RGB", (64, 48), (30, 120, 200)).save("smoke_in.png")'
           program/GLEAPP.exe --texworker smoke_in.png smoke_signed.jpg 32
           [ -s smoke_signed.jpg ] || { echo "::error::--texworker produced no output"; exit 1; }
