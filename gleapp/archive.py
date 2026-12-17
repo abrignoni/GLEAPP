@@ -4897,11 +4897,17 @@ def _require(case, name: str) -> dict:
     return rec
 
 
-def _verify_members(case, name: str, zf: zipfile.ZipFile, limit: int = 20) -> list[str]:
+def _verify_members(case, name: str, zf: zipfile.ZipFile, limit: int = 20,
+                    skip_nested: bool = False) -> list[str]:
     """Every registered member of ``name`` must be in ``zf`` with the same size and
-    CRC. Returns up to ``limit`` descriptions of members that are not."""
+    CRC. Returns up to ``limit`` descriptions of members that are not.
+    A row extracted from a container in the source (a document's pictures, a nested
+    archive's members) has no member of its own: a relink skips it (``skip_nested``).
+    """
     problems: list[str] = []
     for r in case.db.iter_files("source = ?", (name,)):
+        if skip_nested and r["container_id"] is not None:
+            continue                # its container is what is checked
         member = r["orig_path"]
         try:
             info = zf.getinfo(member)
@@ -4929,11 +4935,17 @@ def _tar_index(tar_path: Path) -> dict[str, tuple[int, int, int]]:
     return index
 
 
-def _verify_tar_members(case, name: str, index: dict, limit: int = 20) -> list[str]:
+def _verify_tar_members(case, name: str, index: dict, limit: int = 20,
+                        skip_nested: bool = False) -> list[str]:
     """Every registered member of ``name`` must be in the tar with the same size and
-    modification time; a tar records no per-member checksum."""
+    modification time; a tar records no per-member checksum.
+    A row extracted from a container in the source (a document's pictures, a nested
+    archive's members) has no member of its own: a relink skips it (``skip_nested``).
+    """
     problems: list[str] = []
     for r in case.db.iter_files("source = ?", (name,)):
+        if skip_nested and r["container_id"] is not None:
+            continue                # its container is what is checked
         member = r["orig_path"]
         got = index.get(member)
         if got is None:
@@ -4955,7 +4967,8 @@ def _stored_hash(img) -> str:
     return next((f"{a}:{h}" for a, h in sorted(dict(img.stored_hashes).items())), "")
 
 
-def _verify_image(case, name: str, rec: dict, img, limit: int = 20) -> list[str]:
+def _verify_image(case, name: str, rec: dict, img, limit: int = 20,
+                  skip_nested: bool = False) -> list[str]:
     """An image holds what the case registered when it is the same acquisition and
     every recorded extent still lies inside it.
 
@@ -4984,6 +4997,8 @@ def _verify_image(case, name: str, rec: dict, img, limit: int = 20) -> list[str]
     # image on purpose (_placed); what has to lie inside the image is its runs.
     placed = {} if isinstance(img, _SetImage) else _placed(img)
     for r in case.db.iter_files("source = ?", (name,)):
+        if skip_nested and r["container_id"] is not None:
+            continue                # its container is what is checked
         off, size = r["member_offset"], r["size"]
         # A walked row is read through its volume's walker and records a node, not
         # an offset; what it needs is that its volume still lies inside the image.
@@ -5014,7 +5029,8 @@ def _weak_identity(rec: dict) -> bool:
     return any(not h or h.startswith("head-tail-sha256:") for h in hashes)
 
 
-def _verify_row_hashes(case, name: str, rec: dict, limit: int = 20) -> list[str]:
+def _verify_row_hashes(case, name: str, rec: dict, limit: int = 20,
+                       skip_nested: bool = False) -> list[str]:
     """Read every row of ``name`` that processing hashed back out of the image
     ``rec`` names, and say which no longer have the SHA-256 the case recorded.
 
@@ -5029,6 +5045,8 @@ def _verify_row_hashes(case, name: str, rec: dict, limit: int = 20) -> list[str]
     tmp = Path(case.root) / TMP_DIR
     tmp.mkdir(parents=True, exist_ok=True)
     for r in case.db.iter_files("source = ? AND sha256 IS NOT NULL", (name,)):
+        if skip_nested and r["container_id"] is not None:
+            continue                # its container is what is checked
         dest = tmp / f"relink-{_slug(name)}-{r['id']}"
         try:
             _materialize(rec, r, dest)
@@ -5095,10 +5113,11 @@ def relink_source(case, name: str, new_path: str | Path) -> dict:
         except _IMAGE_ERRORS as exc:
             raise ValueError(f"cannot open {new}: {exc}") from exc
         with img:
-            problems = _verify_image(case, name, rec, img)
+            problems = _verify_image(case, name, rec, img, skip_nested=True)
         if not problems and _weak_identity(rec):
             problems = _verify_row_hashes(case, name, {**rec, "path": str(new),
-                                                       "format": fmt})
+                                                       "format": fmt},
+                                          skip_nested=True)
             _drop_image(str(new))
     elif fmt == FORMAT_LOGICAL:
         _drop_logical(new)
@@ -5119,13 +5138,13 @@ def relink_source(case, name: str, new_path: str | Path) -> dict:
         except (OSError, zipfile.BadZipFile) as exc:
             raise ValueError(f"cannot open {new}: {exc}") from exc
         with zf:
-            problems = _verify_members(case, name, zf)
+            problems = _verify_members(case, name, zf, skip_nested=True)
     else:
         try:
             index = _tar_index(new)
         except (OSError, tarfile.TarError, EOFError) as exc:
             raise ValueError(f"cannot read {new}: {exc}") from exc
-        problems = _verify_tar_members(case, name, index)
+        problems = _verify_tar_members(case, name, index, skip_nested=True)
     if problems:
         shown = "; ".join(problems[:3])
         raise ValueError(f"{new.name} does not hold what the case registered from "
@@ -5142,7 +5161,7 @@ def relink_source(case, name: str, new_path: str | Path) -> dict:
             f"{key}:path": str(new), f"{key}:size": str(size), f"{key}:mtime": str(mtime),
             f"{key}:format": fmt})
     if fmt == FORMAT_TAR:
-        for r in case.db.iter_files("source = ?", (name,)):
+        for r in case.db.iter_files("source = ? AND container_id IS NULL", (name,)):
             case.db.update_file(r["id"], member_offset=index[r["orig_path"]][2])
     case.db.set_meta(f"{key}:path", str(new))
     case.db.set_meta(f"{key}:size", str(size))
@@ -5230,11 +5249,12 @@ def _relink_set(case, name: str, rec: dict, given: list) -> dict:
     except (ArchiveUnavailable, *_IMAGE_ERRORS) as exc:
         raise ValueError(f"cannot open {ref}: {exc}") from exc
     with img:
-        problems = _verify_image(case, name, rec, img)
+        problems = _verify_image(case, name, rec, img, skip_nested=True)
     if not problems and _weak_identity(rec):
         problems = _verify_row_hashes(case, name, {
             **rec, "path": chosen[0],
-            "members": [{**m, "path": p} for m, p in zip(members, chosen)]})
+            "members": [{**m, "path": p} for m, p in zip(members, chosen)]},
+            skip_nested=True)
         _drop_image(ref)
     if problems:
         raise ValueError(f"the images given do not hold what the case registered from "
