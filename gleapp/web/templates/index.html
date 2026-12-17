@@ -117,7 +117,7 @@
   .lvrow .simbusy i{width:12px;height:12px;border-width:2px}
   @keyframes simSpin{to{transform:rotate(360deg)}}
   .tile.sel{outline:4px solid var(--sel);outline-offset:-4px}
-  .tile.sel .thumb img{filter:brightness(1.06) saturate(1.05)}
+  .tile.sel .thumb img{--mSel:brightness(1.06) saturate(1.05)}
   .tile.focus{box-shadow:0 0 0 2px #fff}
   .tile .selcheck{position:absolute;left:5px;bottom:5px;width:20px;height:20px;border-radius:50%;background:var(--sel);color:#14161a;font:700 12px/20px system-ui,sans-serif;text-align:center;box-shadow:0 1px 4px rgba(0,0,0,.55);display:none;z-index:4}
   .tile.sel .selcheck{display:block}
@@ -256,21 +256,33 @@
   .modal{position:fixed;inset:0;background:rgba(0,0,0,.88);z-index:70;display:none}
   .modal .vwrap{position:absolute;inset:2%;display:flex;align-items:center;justify-content:center}
   .modal .vwrap img,.modal .vwrap video{max-width:100%;max-height:100%}
-  .modal .vwrap img.enh,.modal .vwrap video.enh{filter:url(#vEnhFilter)}
+  /* Every display filter on media is one of four parts, combined in one rule so
+     that turning one on never cancels another (a CSS filter replaces, it does not
+     add): the viewer's "Lighten dark areas", a selected tile's lift, "Grayscale"
+     and "Blur media". Each part defaults to a filter that changes nothing. */
+  :root{--mEnh:brightness(1);--mSel:brightness(1);--mGray:grayscale(0);--mBlur:blur(0)}
+  #main img,#main video,#meta img,#meta video,#viewer img,#viewer video,
+  .maplibregl-popup img{filter:var(--mEnh) var(--mSel) var(--mGray) var(--mBlur)}
+  .modal .vwrap img.enh,.modal .vwrap video.enh{--mEnh:url(#vEnhFilter)}
   /* "Blur media" (viewbar toggle / B key): display-only blur of every image and
      video in the gallery, list, details pane, viewer and map popups. Hover one
      to see it unblurred. Nothing on disk, in the case or in reports changes. */
   html.blurmedia #main img,html.blurmedia #main video,
   html.blurmedia #meta img,html.blurmedia #meta video,
   html.blurmedia #viewer img,html.blurmedia #viewer video,
-  html.blurmedia .maplibregl-popup img{filter:blur(22px)}
-  html.blurmedia .modal .vwrap img.enh,html.blurmedia .modal .vwrap video.enh{filter:url(#vEnhFilter) blur(22px)}
+  html.blurmedia .maplibregl-popup img{--mBlur:blur(22px)}
   html.blurmedia #main img:hover,html.blurmedia #main video:hover,
   html.blurmedia #meta img:hover,html.blurmedia #meta video:hover,
   html.blurmedia #viewer img:hover,html.blurmedia #viewer video:hover,
-  html.blurmedia .maplibregl-popup img:hover{filter:none}
-  html.blurmedia .modal .vwrap img.enh:hover,html.blurmedia .modal .vwrap video.enh:hover{filter:url(#vEnhFilter)}
-  #btnBlurMedia.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+  html.blurmedia .maplibregl-popup img:hover{--mBlur:blur(0)}
+  /* "Grayscale" (viewbar toggle / G key): the same media shown without color, to
+     make it less vivid to look at. It stays on under the pointer, unlike blur.
+     Display only, like blur. */
+  html.graymedia #main img,html.graymedia #main video,
+  html.graymedia #meta img,html.graymedia #meta video,
+  html.graymedia #viewer img,html.graymedia #viewer video,
+  html.graymedia .maplibregl-popup img{--mGray:grayscale(1)}
+  #btnBlurMedia.on,#btnGrayMedia.on{background:var(--accent);color:#fff;border-color:var(--accent)}
   /* face-box overlay: shared by the full-size viewer and the details pane's
      video key-frame filmstrip - not scoped to .modal, since the filmstrip
      lives in the details pane instead */
@@ -800,6 +812,7 @@
       </label>
       <label>Tile size <input type="range" id="ftile" min="90" max="280" step="10" value="150"></label>
       <button class="btn sm" id="btnBlurMedia" title="Blur every image and video on screen (B). Hover one to see it. Display only - nothing in the case or reports changes.">Blur media</button>
+      <button class="btn sm" id="btnGrayMedia" aria-pressed="false" title="Show every image and video on screen in grayscale (G), to make it less vivid. Display only - nothing in the case or reports changes.">Grayscale</button>
       <label title="Timezone for filesystem / ingest times shown in the list and details pane. Does NOT change Captured (EXIF) times.">Timezone
         <select id="ftz"></select>
       </label>
@@ -998,6 +1011,8 @@
     <span class="muted" style="font-size:11px">— copied into the same folder; click to play in a new tab</span></label>
   <label><input type="checkbox" id="rhBlur" checked> Blur images by default
     <span class="muted" style="font-size:11px">— whoever opens this report can still toggle it off with the "Blur images" button</span></label>
+  <label><input type="checkbox" id="rhGray"> Grayscale images by default
+    <span class="muted" style="font-size:11px">— whoever opens this report can still toggle it with the "Grayscale" button</span></label>
   </div>
   </details>
 

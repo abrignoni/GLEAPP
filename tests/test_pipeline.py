@@ -1438,7 +1438,10 @@ def test_html_report_header_fields_grouping(tmp_path, evidence):
         assert "<details class='meta' open" not in doc
         assert 'id=\'btnDark\'' in doc and 'id=\'btnBlur\'' in doc
         assert '<html class="blur">' in doc
-        assert "html.blur .card img{filter:blur" in doc
+        assert "html.blur .card img{--rBlur:blur(22px)}" in doc
+        # grayscale is a switch too, off by default
+        assert "id='btnGray'" in doc and "html.gray .card img{--rGray:grayscale(1)}" in doc
+        assert "wire('btnGray', 'gray', 'gray', false, false)" in doc
         assert "Scope:" not in doc
         # full-size image and video copied into the folder beside the report and
         # linked from their thumbnails; only the thumbnails are embedded
@@ -1460,6 +1463,12 @@ def test_html_report_header_fields_grouping(tmp_path, evidence):
         d3 = p3.read_text(encoding="utf-8")
         assert '<html class="">' in d3
         assert "wire('btnBlur', 'blur', 'blur', false, false)" in d3
+
+        # grayscale can be turned on per report at export time, beside blur
+        p4 = report.export_html(c, tmp_path / "r4.html", gray=True)
+        d4 = p4.read_text(encoding="utf-8")
+        assert '<html class="blur gray">' in d4
+        assert "wire('btnGray', 'gray', 'gray', true, false)" in d4
 
         # scope = specific categories
         from gleapp.web.app import create_app

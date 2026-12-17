@@ -442,6 +442,14 @@ is **display only**: files, thumbnails, the case and exported reports are not
 changed (reports have their own blur setting in the Export dialog). The on/off
 setting is remembered per browser.
 
+**Grayscale** (button beside Blur media, or the `G` key) shows the same media
+without color, to make it less vivid to look at over a long review. Unlike blur it
+stays on when you hover a file, so turn it off when color matters (clothing, a
+vehicle, a scene). It works together with Blur media and with the viewer's
+"Lighten dark areas". It is **display only** in the same way, and the on/off
+setting is remembered per browser (reports have their own grayscale setting in
+the Export dialog).
+
 ## 5. Selecting files
 
 | Action | Effect |
@@ -1558,8 +1566,10 @@ top links to each category's section (CAM, Child Exploitative, ...), each
 section header has a back-to-top link. Each card's metadata starts
 **collapsed** (click the file name / "expand all"). A control bar has two
 switches: **Blur images** (on by default; hover for a clear look) and **Dark
-mode**; both persist per browser. Printing shows all metadata, unblurred
-images, light mode.
+mode**; both persist per browser. A third switch, **Grayscale**, shows the card
+pictures without color (off unless the report was exported with it; locator maps
+keep their color). Printing shows all metadata, unblurred images in color, light
+mode.
 
 The report also draws its own **location maps** from the active basemap
 (§19), if one is imported and any files are geolocated: a **Locations**
@@ -1608,6 +1618,9 @@ left out when nothing read declared anything.
   baked into the file at export time. Whoever opens it can still flip the
   **Blur images** switch for their own viewing; that choice is never saved back
   into the file, so the next person to open it sees your chosen default again.
+- **Grayscale images by default**: the same for the report's **Grayscale** switch,
+  off unless ticked. `gleapp report --grayscale` does the same from the command
+  line. Full-size copies opened from a thumbnail are the files themselves, in color.
 
 Only the thumbnails are embedded, so the page itself stays small. Keep the page
 and its `_media` folder together when you copy or hand over a report: the links
@@ -1942,6 +1955,7 @@ partition on a dual-boot disk is enough to do that.
 | `H` | hex view of the focused file |
 | `I` | toggle the details pane |
 | `B` | blur / unblur all media on screen |
+| `G` | grayscale on / off for all media on screen |
 | `A` | select all on the page |
 | `←` `→` | move the selection (gallery); scroll the columns (list view) |
 | `↑` `↓` | move between rows (list view) |

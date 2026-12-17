@@ -582,7 +582,6 @@ _HTML_HEAD = """<!doctype html><html class="{blur_cls}"><head><meta charset="utf
     explicit display:block above (needed while open) outranks the browser's own
     rule for a closed <details>, so it has to be re-stated here */
  .card details.meta:not([open]) img.locmap{{display:none}}
- html.blur .card img.locmap{{filter:none}}   /* a locator map carries no evidence imagery */
  .card .catbar{{padding:3px 9px;color:#fff;font-weight:600;font-size:11px}}
  .card .flagrow{{padding:5px 9px 0}}
  .card .rchip{{display:inline-flex;align-items:center;gap:5px;background:#f1f2f5;
@@ -617,10 +616,16 @@ _HTML_HEAD = """<!doctype html><html class="{blur_cls}"><head><meta charset="utf
  html.dark .card{{background:#1c1f26}}
  html.dark .pill{{background:#242833}}
  html.dark a{{color:#7fb0ff}}
- /* blur images (on by default; toggle off in the bar). Hover a thumbnail for a
-    full, unblurred look; click it to keep that one revealed. */
- html.blur .card img{{filter:blur(22px)}}
- html.blur .card img:hover{{filter:none}}
+ /* A card picture's filter is two parts in one rule, so turning one on never
+    cancels the other: "Grayscale" and "Blur images". Each defaults to a filter
+    that changes nothing. Blur is on by default (toggle off in the bar); hover a
+    thumbnail for a full, unblurred look. Grayscale stays on under the pointer.
+    A locator map carries no evidence imagery and gets neither. */
+ .card img{{--rGray:grayscale(0);--rBlur:blur(0);filter:var(--rGray) var(--rBlur)}}
+ html.gray .card img{{--rGray:grayscale(1)}}
+ html.blur .card img{{--rBlur:blur(22px)}}
+ html.blur .card img:hover{{--rBlur:blur(0)}}
+ .card img.locmap{{filter:none}}
  .card img.openable:hover,.card a.full:hover img{{outline:3px solid #2f6fd8;outline-offset:-3px}}
  .card a.full img{{cursor:zoom-in}}
  /* a locator map's click-to-open viewer, for when the browser refuses a new tab */
@@ -1351,7 +1356,7 @@ def export_html(case: Case, dest: str | Path, where: str = "", *,
                 full_images: bool = True, full_videos: bool = True,
                 tz: str | None = None, maps: bool = True,
                 map_flavor: str = "light", map_cap: int = 400,
-                blur: bool = True, by_flag: bool = False,
+                blur: bool = True, gray: bool = False, by_flag: bool = False,
                 only_flags: list[int] | None = None,
                 exiftool: bool = False, exiftool_categories: list[str] | None = None,
                 c2pa: bool = False,
@@ -1396,7 +1401,8 @@ def export_html(case: Case, dest: str | Path, where: str = "", *,
         overview_uri, loc_maps, map_tally, drawn_rows, marker_px = _render_report_maps(
             case, rows, flavor=map_flavor, cap=map_cap)
 
-    body = [_HTML_HEAD.format(case=cn, blur_cls="blur" if blur else "")]
+    body = [_HTML_HEAD.format(case=cn, blur_cls=" ".join(
+        c for c, on in (("blur", blur), ("gray", gray)) if on))]
     body.append(_header_html(case, header, thumbs=thumbs))
     body.append(_summary_html(case, rows, scope_label, flag_mode=by_flag))
     body.append(_overview_html(case, overview_uri, map_tally, drawn_rows, marker_px))
@@ -1408,7 +1414,9 @@ def export_html(case: Case, dest: str | Path, where: str = "", *,
         "'details.meta').forEach(d=>d.open=false)\">collapse all</button>"
         "<span class='sep'></span>"
         + ("<button type='button' id='btnBlur' class='tgl'><span class='sw'></span>"
-           "Blur images</button>" if thumbs else "")
+           "Blur images</button>"
+           "<button type='button' id='btnGray' class='tgl'><span class='sw'></span>"
+           "Grayscale</button>" if thumbs else "")
         + "<button type='button' id='btnDark' class='tgl'><span class='sw'></span>Dark mode</button></div>")
 
     def _kind_grids(items: list[dict]) -> None:
@@ -1540,7 +1548,8 @@ def export_html(case: Case, dest: str | Path, where: str = "", *,
             if unflagged:
                 _section("No flag", unflagged)
 
-    body.append(_REPORT_JS.replace("__BLUR_DEFAULT__", "true" if blur else "false"))
+    body.append(_REPORT_JS.replace("__BLUR_DEFAULT__", "true" if blur else "false")
+                .replace("__GRAY_DEFAULT__", "true" if gray else "false"))
     body.append(_footer_html())
     body.append("</div></body></html>")
     dest.write_text("".join(body), encoding="utf-8")
@@ -1574,6 +1583,8 @@ _REPORT_JS = """
   // off to look at one report can't leave it off for the next one they open
   // (local html files share storage per browser).
   wire('btnBlur', 'blur', 'blur', __BLUR_DEFAULT__, false);
+  // Grayscale the same way, from the Export dialog's "Grayscale images by default".
+  wire('btnGray', 'gray', 'gray', __GRAY_DEFAULT__, false);
   wire('btnDark', 'dark', 'dark', false, true);
   // A file's thumbnail is a plain link to its full-size copy in the media folder
   // beside the report. A locator map has no file of its own: clicking it opens

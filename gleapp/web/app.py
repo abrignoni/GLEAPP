@@ -2835,6 +2835,7 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
             "full_videos": case.db.get_meta("report_full_videos") != "0",
             "maps": case.db.get_meta("report_maps") != "0",
             "blur": case.db.get_meta("report_blur") != "0",
+            "gray": case.db.get_meta("report_gray") == "1",
             "no_media": case.db.get_meta("report_no_media") == "1",
             "exiftool": case.db.get_meta("report_exiftool") == "1",
             "c2pa": case.db.get_meta("report_c2pa") == "1",
@@ -2869,6 +2870,7 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
         exif_cats = body.get("exiftool_categories")
         exif_cats = [str(c) for c in exif_cats] if isinstance(exif_cats, list) else None
         blur = body.get("blur", True)
+        gray = bool(body.get("gray", False))
         no_media = bool(body.get("no_media", False))
         if no_media and "lava" in fmts:
             # a LAVA project is built around the media it copies; it has no
@@ -2888,6 +2890,7 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
         case.db.set_meta("report_full_videos", "1" if full_videos else "0")
         case.db.set_meta("report_maps", "1" if want_maps else "0")
         case.db.set_meta("report_blur", "1" if blur else "0")
+        case.db.set_meta("report_gray", "1" if gray else "0")
         case.db.set_meta("report_no_media", "1" if no_media else "0")
         case.db.set_meta("report_exiftool", "1" if want_exiftool else "0")
         case.db.set_meta("report_c2pa", "1" if want_c2pa else "0")
@@ -2926,7 +2929,7 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
                     written = _write_reports(
                         case, fmts, out, tag, where, label, header=header,
                         fields=fields, full_images=full_images,
-                        full_videos=full_videos, maps=want_maps, tz=tz, blur=blur,
+                        full_videos=full_videos, maps=want_maps, tz=tz, blur=blur, gray=gray,
                         no_media=no_media, by_flag=by_flag, only_flags=only_flags,
                         exiftool=want_exiftool, exiftool_categories=exif_cats,
                         c2pa=want_c2pa,
@@ -2952,7 +2955,7 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
             made = _write_reports(
                 case, fmts, out, tag, where, label, header=header, fields=fields,
                 full_images=full_images, full_videos=full_videos,
-                maps=want_maps, tz=tz, blur=blur, no_media=no_media,
+                maps=want_maps, tz=tz, blur=blur, gray=gray, no_media=no_media,
                 by_flag=by_flag, only_flags=only_flags, exiftool=want_exiftool,
                 exiftool_categories=exif_cats, c2pa=want_c2pa,
                 only_categorized=body.get("scope") == "categorized"
@@ -3084,7 +3087,7 @@ def _exiftool_help():
 
 
 def _write_reports(case, fmts, out, tag, where, label, *, header, fields,
-                   full_images, full_videos, maps, tz, only_categorized, blur=True,
+                   full_images, full_videos, maps, tz, only_categorized, blur=True, gray=False,
                    no_media=False, by_flag=False, only_flags=None, exiftool=False,
                    exiftool_categories=None, c2pa=False, progress=None,
                    stage_cb=None, notes=None) -> list[str]:
@@ -3111,7 +3114,7 @@ def _write_reports(case, fmts, out, tag, where, label, *, header, fields,
             case, out / f"report{tag}.html", where,
             header=header, fields=fields, scope_label=label,
             full_images=full_images, full_videos=full_videos, tz=tz, maps=maps,
-            blur=blur, thumbs=not no_media, by_flag=by_flag, only_flags=only_flags,
+            blur=blur, gray=gray, thumbs=not no_media, by_flag=by_flag, only_flags=only_flags,
             exiftool=exiftool, exiftool_categories=exiftool_categories, c2pa=c2pa,
             progress=progress)))
     if "kml" in fmts:

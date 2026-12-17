@@ -375,6 +375,12 @@ an adjustable shadow lift for checking content in badly underexposed photos. It 
 a <strong>view-only display filter</strong>: the file, its thumbnail and its
 hashes are never changed; only the on/off and strength setting is remembered (per
 browser). Exported reports show the original image, not the lightened view.</p>
+<p><strong>Grayscale</strong> (button beside Blur media, or the <kbd>G</kbd> key)
+shows the same media without color, to make it less vivid to look at over a long
+review. Unlike blur it stays on when you hover a file, so turn it off when color
+matters. It works together with Blur media and with "Lighten dark areas", is
+<strong>display only</strong>, and is remembered per browser; reports have their
+own grayscale setting in the Export dialog.</p>
 <p><strong>Blur media</strong> (button in the bar above the gallery, or the
 <kbd>B</kbd> key) blurs every image and video on screen: gallery tiles, list-view
 thumbnails, the details pane, the full-size viewer and map pop-ups. Hover one to
@@ -1406,8 +1412,10 @@ so on, and every section header has a back-to-top link. Each card's metadata
 starts <strong>collapsed</strong> (click the file name, or "expand all"). A
 control bar above the first section has two switches: <strong>Blur images</strong>
 (on by default; hover a thumbnail for a clear look) and <strong>Dark mode</strong>;
-both remember your choice per browser. Printing shows every card's metadata and
-unblurred images in light mode.</p>
+both remember your choice per browser. A third switch, <strong>Grayscale</strong>,
+shows the card pictures without color (off unless the report was exported with it;
+locator maps keep their color). Printing shows every card's metadata and unblurred
+images, in color, in light mode.</p>
 <p><strong>ExifTool metadata</strong> (off by default, saved with the case): <strong>Include ExifTool metadata</strong> adds each file's ExifTool reading to its card, collapsed, grouped by the categories ticked beneath it. A file with nothing in the ticked categories gets no block. Files not read yet are read during the export, which takes longer and makes the report larger. <code>gleapp report --exiftool</code> includes every category.</p>
 <p><strong>Content Credentials</strong> (off by default, saved with the case): <strong>Include Content Credentials</strong> adds each picture's and video's reading to its card, collapsed. Nothing is read during the export: a file not read says <em>Not read</em>. <code>gleapp report --c2pa</code> does the same. The CSV always carries <code>c2pa_credentials</code>, <code>c2pa_ai</code>, <code>c2pa_signer_stated</code>, <code>c2pa_generator</code>, <code>c2pa_source_types</code> and <code>c2pa_actions</code>, and the JSON a <code>c2pa</code> object with the whole reading, for pictures and videos (<em>Not read</em> and null until they are read). The LAVA report's <em>Media Files</em> artifact carries <em>Content Credentials</em> and <em>AI Declared</em> for each picture and video, and a <em>Content Credentials</em> artifact has one row per manifest and per XMP statement, laid out as iLEAPP's and ALEAPP's C2PA artifact is; it is left out when nothing read declared anything.</p>
 <p>The report also draws its own <strong>location maps</strong> from the active
@@ -1446,6 +1454,9 @@ is not):</p>
   still flip the <strong>Blur images</strong> switch for their own viewing - that
   never saves back into the file, so the next person to open it sees whatever
   default you picked here.</li>
+  <li><strong>Grayscale images by default</strong>: the same for the report's
+  <strong>Grayscale</strong> switch, off unless ticked. Full-size copies opened
+  from a thumbnail are the files themselves, in color.</li>
 </ul>
 <p>Only the thumbnails are embedded, so the page itself stays small. Keep the
 page and its <code>_media</code> folder together when you copy or hand over a
@@ -1775,6 +1786,7 @@ that.</p>
   <tr><td><kbd>H</kbd></td><td>hex view of the focused file</td></tr>
   <tr><td><kbd>I</kbd></td><td>toggle the details pane</td></tr>
   <tr><td><kbd>B</kbd></td><td>blur / unblur all media on screen</td></tr>
+  <tr><td><kbd>G</kbd></td><td>grayscale on / off for all media on screen</td></tr>
   <tr><td><kbd>A</kbd></td><td>select all on the page</td></tr>
   <tr><td><kbd>&larr;</kbd> <kbd>&rarr;</kbd></td><td>move the selection (gallery); scroll the columns (list view)</td></tr>
   <tr><td><kbd>&uarr;</kbd> <kbd>&darr;</kbd></td><td>move between rows (list view)</td></tr>
