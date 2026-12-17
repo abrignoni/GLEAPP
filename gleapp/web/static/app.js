@@ -2342,6 +2342,8 @@ document.addEventListener("keydown", e => {
   else if (e.key.toLowerCase() === "i") toggleMeta();
   else if (e.key.toLowerCase() === "b" && !e.ctrlKey && !e.metaKey && !e.altKey)
     setBlurMedia(!document.documentElement.classList.contains("blurmedia"));
+  else if (e.key.toLowerCase() === "g" && !e.ctrlKey && !e.metaKey && !e.altKey)
+    setGrayMedia(!document.documentElement.classList.contains("graymedia"));
   else if (e.key.toLowerCase() === "a") {
     e.preventDefault(); state.files.forEach(f => state.sel.add(f.id)); syncSel();
   }
@@ -2507,6 +2509,18 @@ function setBlurMedia(on) {
 $("#btnBlurMedia").addEventListener("click", () =>
   setBlurMedia(!document.documentElement.classList.contains("blurmedia")));
 try { setBlurMedia(localStorage.getItem("gleapp.blurmedia") === "1"); } catch (e) {}
+
+// "Grayscale": display-only grayscale of the same media (CSS in index.html keyed
+// off html.graymedia). Remembered per browser; G toggles it.
+function setGrayMedia(on) {
+  document.documentElement.classList.toggle("graymedia", on);
+  $("#btnGrayMedia").classList.toggle("on", on);
+  $("#btnGrayMedia").setAttribute("aria-pressed", on ? "true" : "false");
+  try { localStorage.setItem("gleapp.graymedia", on ? "1" : "0"); } catch (e) {}
+}
+$("#btnGrayMedia").addEventListener("click", () =>
+  setGrayMedia(!document.documentElement.classList.contains("graymedia")));
+try { setGrayMedia(localStorage.getItem("gleapp.graymedia") === "1"); } catch (e) {}
 $("#ftile").addEventListener("input", () => {
   document.documentElement.style.setProperty("--tile", $("#ftile").value + "px");
   try { localStorage.setItem("gleapp.tile", $("#ftile").value); } catch (e) {}
@@ -2787,6 +2801,7 @@ async function openReportDlg() {
   $("#rhFull").checked = p.full_images !== false;
   $("#rhVideo").checked = p.full_videos !== false;
   $("#rhBlur").checked = p.blur !== false;
+  $("#rhGray").checked = p.gray === true;
   $("#rhMaps").checked = p.maps !== false;
   $("#rNoMedia").checked = p.no_media === true;
   // ExifTool metadata: on or off, and which categories of it (all when none saved)
@@ -2894,6 +2909,7 @@ $("#reportGo").onclick = async () => {
   body.full_images = $("#rhFull").checked;
   body.full_videos = $("#rhVideo").checked;
   body.blur = $("#rhBlur").checked;
+  body.gray = $("#rhGray").checked;
   body.maps = $("#rhMaps").checked;
   body.exiftool = $("#rhExif").checked;
   body.c2pa = $("#rhC2pa").checked;

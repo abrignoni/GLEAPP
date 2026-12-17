@@ -901,7 +901,8 @@ def cmd_report(args: argparse.Namespace) -> int:
                                        maps=not args.no_maps, fields=fields,
                                        thumbs=not args.no_media,
                                        by_flag=args.scope == "flags",
-                                       exiftool=args.exiftool, c2pa=args.c2pa))
+                                       exiftool=args.exiftool, c2pa=args.c2pa,
+                                       gray=args.grayscale))
     if "kml" in fmts:
         made.append(report.export_kml(case, out_dir / f"geolocation{tag}.kmz", where,
                                       thumbs=not args.no_media))
@@ -1147,6 +1148,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="metadata only, for discovery: the HTML report and the KMZ carry "
                         "no thumbnail, full-size copy or video frame of any file (CSV, "
                         "JSON, MD5 and VIC never do); refused with the lava format")
+    s.add_argument("--grayscale", action="store_true",
+                   help="HTML: open the report with its pictures in grayscale "
+                        "(its Grayscale switch turns it off)")
     s.add_argument("--exiftool", action="store_true",
                    help="HTML: add each file's ExifTool metadata, collapsed, to its card")
     s.add_argument("--c2pa", action="store_true",
