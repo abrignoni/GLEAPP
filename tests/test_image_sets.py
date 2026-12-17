@@ -604,7 +604,11 @@ def test_a_single_image_case_reads_as_it_did(tmp_path):
 def test_paths_that_open_the_same_disk_are_one_member_and_said_so(tmp_path):
     """The same path twice, another spelling of it, a hard link, a symbolic link, the
     second segment of a split set and the second segment of an E01 set each open a
-    disk already given: read once, and the source says which."""
+    disk already given: read once, and the source says which.
+
+    Windows creates a symbolic link only for an administrator or with Developer Mode
+    on, so where it refuses one the link is left out and the rest is still checked;
+    the CI runners can create one, so the link is covered there."""
     from ewfwriter import write_ewf                    # pylint: disable=import-outside-toplevel,import-error
     ev = tmp_path / "ev"
     files = _members(ev, "md-r5-ls", range(4))
@@ -619,13 +623,17 @@ def test_paths_that_open_the_same_disk_are_one_member_and_said_so(tmp_path):
     hard = ev / "hard-m2.img"
     os.link(files[2], hard)
     soft = ev / "soft-m3.img"
-    soft.symlink_to(files[3])
+    try:
+        soft.symlink_to(files[3])
+    except OSError:                                    # WinError 1314: no privilege
+        soft = None
     spelled = ev / "." / files[3].name
-    given = [seg1, seg2, e01[0], e01[1], files[2], hard, files[3], soft, spelled, files[3]]
+    given = [seg1, seg2, e01[0], e01[1], files[2], hard, files[3],
+             *([soft] if soft else []), spelled, files[3]]
     src = image_set_source(given)
     assert [Path(m).name for m in src.members] == ["m0.001", "m1e.E01", "md-r5-ls-2.img",
                                                    "md-r5-ls-3.img"]
-    assert len(src.notes) == 6, src.notes
+    assert len(src.notes) == (6 if soft else 5), src.notes
     # a later file of a set is a segment of it, not the same disk (qnxprobe 1.72)
     assert src.notes[0] == "m0.002 is read as a segment of the split set opened from m0.001, " \
         "not on its own"
