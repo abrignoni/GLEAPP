@@ -485,7 +485,29 @@ A field appears only when the file has a value for it.
 | **Location** | GPS, with a **Copy** button. For a photo it comes from EXIF (degrees/minutes/seconds, degrees and decimal minutes, or decimal degrees), or from XMP when EXIF has none; for a video, from its QuickTime metadata (UserData GPSCoordinates, or the iPhone location key). A video's **Captured** comes from the iPhone creation date, the device's local time. A case processed before this version picks them up when it is processed again (`gleapp process --force <case>`, which redoes every file) or ingested into a new case. |
 | **Hashes** | MD5, SHA-1, SHA-256, pHash |
 | **Content Credentials** | A collapsed section under the table, for pictures and videos: what the file declares about its provenance, as the Content Credentials read kept it (§8). The status (*C2PA manifest*, *XMP source type only*, *None found*, *Not settled* or *Not read*) and *AI declared*, then each manifest in the store, the active one last, with its claim generator, stated signer and issuer, time-stamp, actions, digital source types and ingredients, and each XMP statement. Nothing is read from here and nothing is verified. Whether it was left open is remembered. |
-| **Metadata (ExifTool)** | A collapsed section under the table with every field ExifTool reads from the file. Inside: a **Filter fields** box, which searches every field by name or value and tags each match with its tab; a **Key** tab, first, with the fields examiners usually want in plain words (camera, lens, taken with its time offset, software, serial number, GPS, altitude, artist, copyright), as stored in the file; then one tab per category the file has (EXIF, GPS, Maker, XMP, IPTC, Video, Calc, File, Other), the same categories as the HTML export's ExifTool option. Hover a field for ExifTool's group and a tab for what it holds. **Calc** holds values ExifTool *calculates* from other fields (its Composite group): they are not stored in the file, so cite the stored field they come from. Dates are shown as the file writes them, not converted to the display time zone. The last tab used is remembered. Read the first time the section is opened and kept in the case. ExifTool only reads; fields about the examiner's copy (its name, folder, permissions) are left out. Needs ExifTool: a build that carries it, or `exiftool` installed (`$GLEAPP_EXIFTOOL` names a specific one). |
+| **Metadata (ExifTool)** | A collapsed section under the table with every field ExifTool reads from the file. Inside: a **Filter fields** box, which searches every field by name or value and tags each match with its tab; a **Key** tab, first, with the fields examiners usually want in plain words (camera, lens, taken with its time offset, software, serial number, GPS, altitude, artist, copyright), as stored in the file; then one tab per category the file has (EXIF, GPS, Maker, XMP, IPTC, Video, Calc, File, Other), the same categories as the HTML export's ExifTool option. Hover a field for ExifTool's group and a tab for what it holds. **Calc** holds values ExifTool *calculates* from other fields (its Composite group): they are not stored in the file, so cite the stored field they come from. Dates are shown as the file writes them, not converted to the display time zone. The last tab used is remembered. Read the first time the section is opened and kept in the case. ExifTool only reads; fields about the examiner's copy (its name, folder, permissions) are left out. Needs ExifTool, which the published releases do not include: see [Installing ExifTool](#installing-exiftool). |
+
+### Installing ExifTool
+
+The published GLEAPP releases do not include ExifTool, so the **Metadata (ExifTool)** section and the HTML export's ExifTool option need it installed separately. GLEAPP only reads with it and never writes to a file. It looks for ExifTool in this order:
+
+1. the file named by the `GLEAPP_EXIFTOOL` environment variable;
+2. a copy carried inside the build (only a build made with `GLEAPP_EXIFTOOL_DIR` set has one);
+3. `exiftool` on `PATH`.
+
+On Windows:
+
+1. Download the Windows 64-bit package from [exiftool.org](https://exiftool.org) and unzip it.
+2. Rename `exiftool(-k).exe` to `exiftool.exe`. Keep the `exiftool_files` folder beside it: ExifTool does not run without it.
+3. Either add that folder to your `Path` (Edit environment variables for your account), or point GLEAPP at the program itself:
+
+   ```powershell
+   setx GLEAPP_EXIFTOOL "C:\Tools\exiftool\exiftool.exe"
+   ```
+
+4. Close GLEAPP and start it again, so it sees the change, then open the section again.
+
+On macOS and Linux, install `exiftool` with your package manager (for example `brew install exiftool`, or `apt install libimage-exiftool-perl`) so it is on `PATH`, or set `GLEAPP_EXIFTOOL` to its full path.
 
 ### Hex view
 
