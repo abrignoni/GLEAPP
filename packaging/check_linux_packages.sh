@@ -66,7 +66,7 @@ if [ -e /usr/lib/gleapp ] || [ -e /usr/bin/gleapp ]; then
 fi
 
 docker run --rm -v "$PWD/dist:/pkgs:ro" -e KIND=.rpm -e WANT="$WANT" -e RPM="$(basename "$RPM")" \
-  fedora:latest bash -euo pipefail -c '
+  fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c bash -euo pipefail -c '
     cat /etc/fedora-release
     dnf install -y -q diffutils "/pkgs/$RPM"
     bash /pkgs/check_installed.sh /pkgs/GLEAPP
