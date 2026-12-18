@@ -2340,9 +2340,9 @@ document.addEventListener("keydown", e => {
   } else if (e.key.toLowerCase() === "f" && ids.length) showSimilar(ids[0]);
   else if (e.key.toLowerCase() === "h" && ids.length) openHex(ids[0]);
   else if (e.key.toLowerCase() === "i") toggleMeta();
-  else if (e.key.toLowerCase() === "b" && !e.ctrlKey && !e.metaKey && !e.altKey)
+  else if (e.key.toLowerCase() === "b" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat)
     setBlurMedia(!document.documentElement.classList.contains("blurmedia"));
-  else if (e.key.toLowerCase() === "g" && !e.ctrlKey && !e.metaKey && !e.altKey)
+  else if (e.key.toLowerCase() === "g" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat)
     setGrayMedia(!document.documentElement.classList.contains("graymedia"));
   else if (e.key.toLowerCase() === "a") {
     e.preventDefault(); state.files.forEach(f => state.sel.add(f.id)); syncSel();
