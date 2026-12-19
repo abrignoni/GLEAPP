@@ -192,6 +192,56 @@ def test_the_packages_need_the_folder_build(build, tmp_path, monkeypatch):
     assert "run 'exe' first" in str(e.value)
 
 
+def _package_swap(tmp_path, monkeypatch, build, fail):
+    """build_deb or build_rpm with the tools faked: the build either writes its output or
+    fails the way run() fails. Returns the driver and the package path in dist/."""
+    mod = _driver_in(tmp_path, monkeypatch)
+    _folder_build(mod.DIST)
+
+    def fake_run(cmd, **_kwargs):
+        if fail:
+            sys.exit(f"build: '{cmd[0]}' exited 1")
+        if build == "build_deb":
+            Path(cmd[-1]).write_text("new deb")
+        else:
+            topdir = Path(cmd[cmd.index("--define") + 1].split(" ", 1)[1])
+            (topdir / "RPMS" / "x86_64").mkdir(parents=True, exist_ok=True)
+            (topdir / "RPMS" / "x86_64" / f"{mod.LINUX_PKG}-1.0-1.x86_64.rpm").write_text("new rpm")
+
+    for name, value in (("_require_tool", lambda *_: "tool"), ("read_version", lambda: "1.0"),
+                        ("deb_arch", lambda *_: "amd64"), ("rpm_arch", lambda *_: "x86_64"),
+                        ("build_glibc", lambda: "2.39"), ("run", fake_run)):
+        monkeypatch.setattr(mod, name, value)
+    names = {"build_deb": f"{mod.LINUX_PKG}_1.0_amd64.deb",
+             "build_rpm": f"{mod.LINUX_PKG}-1.0-1.x86_64.rpm"}
+    return mod, mod.DIST / names[build]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the staging makes a symlink")
+@pytest.mark.parametrize("build", ["build_deb", "build_rpm"])
+def test_a_failed_rebuild_keeps_the_previous_package(build, tmp_path, monkeypatch):
+    mod, out = _package_swap(tmp_path, monkeypatch, build, fail=True)
+    out.write_text("previous")
+    with pytest.raises(SystemExit):
+        getattr(mod, build)()
+    assert out.read_text() == "previous"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the staging makes a symlink")
+@pytest.mark.parametrize("build", ["build_deb", "build_rpm"])
+def test_a_good_rebuild_replaces_the_package(build, tmp_path, monkeypatch):
+    mod, out = _package_swap(tmp_path, monkeypatch, build, fail=False)
+    out.write_text("previous")
+    # A .partial left by an interrupted run, as a symlink to a file outside dist/.
+    outside = tmp_path / "outside"
+    outside.write_text("untouched")
+    out.with_name(out.name + ".partial").symlink_to(outside)
+    assert getattr(mod, build)() == out
+    assert out.read_text() == f"new {build[-3:]}"
+    assert not out.with_name(out.name + ".partial").exists()
+    assert outside.read_text() == "untouched"
+
+
 @pytest.mark.parametrize("workflow", ["release.yml", "test_builds.yml"])
 def test_the_packages_are_made_on_the_image_of_the_linux_build(workflow):
     """The packages require the glibc of the machine that makes them."""

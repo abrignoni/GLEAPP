@@ -122,4 +122,5 @@ the release's own `.tar.gz`. The check script installs the `.deb` on the runner 
 the `.rpm` with dnf in a Fedora 45 container pinned by digest, runs `--version` and
 `--selfcheck`, and removes both. In `release.yml` the release job needs `linux-packages` but
 runs when only `build` succeeded and the run was not cancelled, with a warning, so a packaging failure leaves the two files out and never
-stops a release.
+stops a release. `build_deb()` and `build_rpm()` write to a `.partial` file and swap it in once
+complete, so a failed rebuild leaves the previous package.
