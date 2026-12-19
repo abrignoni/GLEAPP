@@ -68,7 +68,23 @@ fi
 docker run --rm -v "$PWD/dist:/pkgs:ro" -e KIND=.rpm -e WANT="$WANT" -e RPM="$(basename "$RPM")" \
   fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c bash -euo pipefail -c '
     cat /etc/fedora-release
-    dnf install -y -q diffutils "/pkgs/$RPM"
+    # A Fedora mirror can stall for half an hour. Each try ends after six minutes, or when
+    # a download falls below 64 KiB/s for a minute, and the next starts with fresh lists.
+    # Naming packages, never paths, keeps dnf from fetching the large file lists.
+    installed=no
+    for try in 1 2 3; do
+      if timeout 360 dnf install -y -q --setopt=timeout=60 --setopt=minrate=65536 \
+          --setopt=retries=3 diffutils "/pkgs/$RPM"; then
+        installed=yes
+        break
+      fi
+      echo "dnf install failed or ran out of time (try $try of 3)" >&2
+      dnf clean all -q || true
+    done
+    if [ "$installed" != yes ]; then
+      echo "::error::dnf could not install the .rpm in three tries"
+      exit 1
+    fi
     bash /pkgs/check_installed.sh /pkgs/GLEAPP
     dnf remove -y -q gleapp
     if [ -e /usr/lib/gleapp ] || [ -e /usr/bin/gleapp ]; then
