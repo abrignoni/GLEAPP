@@ -119,7 +119,7 @@ installed tree with `dist/GLEAPP` and fails a `.rpm` that lists any `.so` under 
 In both workflows the packages are their own `linux-packages` job, fed the folder build as a
 tar (an artifact zip drops the executable bit and the symlinks); in `release.yml` that tar is
 the release's own `.tar.gz`. The check script installs the `.deb` on the runner with apt and
-the `.rpm` with dnf in a `fedora:latest` container, runs `--version` and `--selfcheck`, and
-removes both. In `release.yml` the release job needs `linux-packages` but runs when only
-`build` succeeded, with a warning, so a packaging failure leaves the two files out and never
+the `.rpm` with dnf in a Fedora 45 container pinned by digest, runs `--version` and
+`--selfcheck`, and removes both. In `release.yml` the release job needs `linux-packages` but
+runs when only `build` succeeded and the run was not cancelled, with a warning, so a packaging failure leaves the two files out and never
 stops a release.

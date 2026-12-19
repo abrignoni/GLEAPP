@@ -510,7 +510,7 @@ jobs:
   release:
     needs: [build, check-windows, linux-packages]
     if: >-
-      always() && github.ref_type == 'tag' && needs.build.result == 'success' &&
+      !cancelled() && github.ref_type == 'tag' && needs.build.result == 'success' &&
       needs.check-windows.result == 'success'
     runs-on: ubuntu-latest
     permissions:
