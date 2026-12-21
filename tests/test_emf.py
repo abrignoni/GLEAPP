@@ -54,7 +54,8 @@ def test_a_valid_emf_with_no_renderer_says_so(monkeypatch):
 
     from gleapp import imaging
 
-    monkeypatch.setattr(WmfImagePlugin, "_handler", None)   # what macOS and Linux have
+    # Pillow defines _handler only where it can draw metafiles; off Windows it is absent
+    monkeypatch.setattr(WmfImagePlugin, "_handler", None, raising=False)
     with pytest.raises(OSError) as err:
         imaging.load_any(FIXTURE)
     assert imaging.describe_failure(FIXTURE, err.value) == OFF_WINDOWS
