@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import struct
+import sys
 import zlib
 from pathlib import Path
 
@@ -427,6 +428,9 @@ def describe_failure(path: str | Path, exc: Exception) -> str:
         # libheif produced a frame far bigger than the container declared - the
         # HEIC is malformed (a classic decompression-bomb shape), not a bug here.
         return "Malformed HEIC/HEIF - declared and decoded image sizes disagree"
+    if Path(path).suffix.lower() == ".emf" and sys.platform != "win32":
+        # Pillow draws a metafile through Windows GDI, which only Windows has.
+        return "EMF metafile - can only be rendered on Windows"
     reason = _incomplete_image(path)
     if reason:
         return reason
