@@ -26,7 +26,7 @@ from PIL import Image
 from . import archive, dedupe, detect, exocache, hashdb, imaging, lzc, nested, winsearch  # noqa: F401  (imaging: decoder setup)
 from .case import Case, Source
 from .hashing import crypto_hashes, perceptual_hashes
-from .ingest import VIDEO_EXTS, _head, is_document, scan, sniff_kind
+from .ingest import VIDEO_EXTS, _head, classify, is_document, scan, sniff_kind
 from .media import extract_video_isolated, make_image_thumb
 from .metadata import extract_image
 from . import videometa
@@ -351,6 +351,11 @@ def _process_one_at(thumb_dir, row, local: str, *, force: bool, keyframes: int,
         # be called a video here; its cache_info records what its tracks are.
         if kind == "other" and not exocache.is_audio_item(row):
             sniffed = sniff_kind(decode_path)
+            if sniffed not in ("image", "video"):
+                # A format added to the image list after the case was ingested
+                # (EMF, whose signature lies past the bytes the sniff reads) is
+                # known by its evidence name's extension.
+                sniffed = classify(Path(imaging.evidence_name(row) or decode_path).suffix)
             if sniffed in ("image", "video"):
                 kind = sniffed
                 upd["kind"] = sniffed

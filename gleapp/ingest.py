@@ -14,6 +14,7 @@ IMAGE_EXTS = {
     ".webp", ".heic", ".heif", ".jfif", ".dng", ".cr2", ".nef", ".arw",
     ".ktx", ".ktx2", ".avif",
     ".jp2", ".j2k", ".j2c", ".jpf", ".jpx",     # JPEG 2000 (file format and bare codestream)
+    ".emf",                                     # Windows Enhanced Metafile (rendered on Windows)
 }
 VIDEO_EXTS = {
     ".mp4", ".m4v", ".mov", ".avi", ".mkv", ".wmv", ".flv", ".webm",

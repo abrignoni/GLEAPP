@@ -1311,6 +1311,9 @@ Beyond ordinary JPEG/PNG/GIF/WebP/BMP/TIFF and video, GLEAPP decodes:
 
 - **HEIC / HEIF** (iPhone photos) and **TIFF / DNG**: transcoded to JPEG for
   display.
+- **EMF** (Windows Enhanced Metafile): drawn to a picture for the thumbnail
+  and the viewer. Drawing one needs Windows; on macOS and Linux an EMF is listed
+  with the error *EMF metafile - can only be rendered on Windows*.
 - **iOS KTX GPU textures**: SplashBoard app-switcher snapshots and other Apple
   textures, including LZFSE-compressed and `AAPL` chunked variants.
 - **Extension-less app-cache files**: content-sniffed by magic bytes (e.g.

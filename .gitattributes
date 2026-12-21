@@ -15,3 +15,4 @@
 *.ts -text
 *.mp4 -text
 *.m4s -text
+*.emf -text
