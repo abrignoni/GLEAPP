@@ -4,6 +4,8 @@ import shutil
 import sys
 from pathlib import Path
 
+import pytest
+
 from gleapp.case import open_case, parse_source_spec
 from gleapp.pipeline import ingest_sources, process
 
@@ -43,5 +45,54 @@ def test_an_emf_an_older_build_filed_as_other_becomes_an_image(tmp_path):
         c.db.commit()
         process(c, workers=1, screen=False)
         _check(c, c.db.iter_files("1=1")[0])
+    finally:
+        c.close()
+
+
+def test_a_valid_emf_with_no_renderer_says_so(monkeypatch):
+    from PIL import WmfImagePlugin
+
+    from gleapp import imaging
+
+    monkeypatch.setattr(WmfImagePlugin, "_handler", None)   # what macOS and Linux have
+    with pytest.raises(OSError) as err:
+        imaging.load_any(FIXTURE)
+    assert imaging.describe_failure(FIXTURE, err.value) == OFF_WINDOWS
+
+
+def test_a_broken_emf_keeps_its_own_error(tmp_path):
+    from gleapp import imaging
+
+    bad = tmp_path / "broken.emf"
+    bad.write_bytes(FIXTURE.read_bytes()[:20])               # cut inside the header
+    with pytest.raises((OSError, SyntaxError, ValueError)) as err:
+        imaging.load_any(bad)
+    assert imaging.describe_failure(bad, err.value) != OFF_WINDOWS
+
+
+def test_an_archive_an_older_build_found_empty_is_opened_for_its_emf(tmp_path, monkeypatch):
+    import zipfile
+
+    from gleapp import ingest, nested
+
+    src = tmp_path / "src"
+    src.mkdir()
+    with zipfile.ZipFile(src / "only_emf.zip", "w") as z:
+        z.write(FIXTURE, "drawing.emf")
+    c = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        # the build before EMF: .emf not an image, marks of generation 2
+        ingest.IMAGE_EXTS.discard(".emf")
+        try:
+            with monkeypatch.context() as m:
+                m.setattr(nested, "MARK_GENERATION", 2)
+                sources, _ = parse_source_spec(str(src))
+                ingest_sources(c, sources)
+        finally:
+            ingest.IMAGE_EXTS.add(".emf")
+        assert not c.db.iter_files("container_id IS NOT NULL")
+        assert nested.expand_containers(c) == 1
+        (row,) = c.db.iter_files("container_id IS NOT NULL")
+        assert row["kind"] == "image"
     finally:
         c.close()
