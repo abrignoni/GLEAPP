@@ -49,16 +49,15 @@ def test_an_emf_an_older_build_filed_as_other_becomes_an_image(tmp_path):
         c.close()
 
 
-def test_a_valid_emf_with_no_renderer_says_so(monkeypatch):
-    from PIL import WmfImagePlugin
-
+def test_a_valid_emf_with_no_renderer_says_so():
+    """What Pillow raises once it has read a metafile header and has nothing to
+    draw it with. Exercised for real by the ingest test off Windows; built here so
+    the message is checked on Windows too, where Pillow has a renderer."""
     from gleapp import imaging
 
-    # Pillow defines _handler only where it can draw metafiles; off Windows it is absent
-    monkeypatch.setattr(WmfImagePlugin, "_handler", None, raising=False)
-    with pytest.raises(OSError) as err:
-        imaging.load_any(FIXTURE)
-    assert imaging.describe_failure(FIXTURE, err.value) == OFF_WINDOWS
+    no_loader = OSError("cannot find loader for this WMF file")
+    assert imaging.describe_failure(FIXTURE, no_loader) == OFF_WINDOWS
+    assert imaging.describe_failure(FIXTURE, OSError("read error")) != OFF_WINDOWS
 
 
 def test_a_broken_emf_keeps_its_own_error(tmp_path):
