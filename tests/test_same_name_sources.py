@@ -1,0 +1,340 @@
+"""Two archives of one file name are two sources (issue 365).
+
+Sources are keyed by name, and the name is the file name. Two exports from two
+folders, both ``Export.zip``, used to be taken in as one source: the case kept the
+second's path, a member at the same path in both became one row reading the
+second's bytes, and in staged mode the second's copy overwrote the first's. The
+second is now ``Export (2).zip``, with a staging folder of its own; the same archive
+given again, or moved, keeps its name.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import shutil
+import tarfile
+import zipfile
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from gleapp import archive
+from gleapp.case import open_case, parse_source_spec
+from gleapp.pipeline import ingest_sources, process
+
+
+def _jpeg(color) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 24), color).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+SHARED = "DCIM/100APPLE/IMG_0001.JPG"
+PICS = {1: _jpeg((200, 30, 30)), 2: _jpeg((30, 30, 200))}
+OWN = {1: _jpeg((30, 200, 30)), 2: _jpeg((200, 200, 30))}
+
+
+def _members(n: int) -> dict[str, bytes]:
+    return {SHARED: PICS[n], f"DCIM/100APPLE/OWN_{n}.JPG": OWN[n]}
+
+
+def _zip(folder: Path, n: int, name: str = "Export.zip") -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    p = folder / name
+    with zipfile.ZipFile(p, "w") as zf:
+        for k, v in _members(n).items():
+            zf.writestr(k, v)
+    return p
+
+
+def _tar(folder: Path, n: int, name: str = "Export.tar") -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    p = folder / name
+    with tarfile.open(p, "w") as tf:
+        for k, v in _members(n).items():
+            info = tarfile.TarInfo(k)
+            info.size, info.mtime = len(v), 1_700_000_000
+            tf.addfile(info, io.BytesIO(v))
+    return p
+
+
+def _sha(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def _ingest(case, path: Path, stage: bool = False) -> str:
+    sources, _ = parse_source_spec(path)
+    sources[0].stage = stage
+    ingest_sources(case, sources)
+    return sources[0].name
+
+
+def _hashes(case, name: str) -> dict[str, str]:
+    return {r["orig_path"]: r["sha256"] for r in case.db.iter_files("source = ?", (name,))}
+
+
+@pytest.mark.parametrize("stage", [False, True], ids=["reference", "staged"])
+@pytest.mark.parametrize("make", [_zip, _tar], ids=["zip", "tar"])
+def test_two_archives_of_one_name_are_two_sources(tmp_path, make, stage):
+    one = make(tmp_path / "export 1", 1)
+    two = make(tmp_path / "export 2", 2)
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        first = _ingest(case, one, stage)
+        second = _ingest(case, two, stage)
+        assert first == one.name
+        assert second == f"Export (2){one.suffix}"
+        recs = archive.source_records(case)
+        assert Path(recs[first]["path"]) == one.resolve()
+        assert Path(recs[second]["path"]) == two.resolve()
+
+        process(case, workers=1, keyframes=1, screen=False)
+        assert case.db.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 4
+        assert _hashes(case, first) == {k: _sha(v) for k, v in _members(1).items()}
+        assert _hashes(case, second) == {k: _sha(v) for k, v in _members(2).items()}
+        assert all(s["status"] == "ok" for s in archive.source_status(case))
+
+        # the two copies of the shared path do not share a place under the case
+        paths = [r["path"] for r in case.db.iter_files("orig_path = ?", (SHARED,))]
+        assert len(set(paths)) == 2
+        if stage:
+            assert all(Path(p).is_file() for p in paths)
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+def test_the_same_archive_given_again_keeps_its_name(tmp_path):
+    one = _zip(tmp_path / "export 1", 1)
+    two = _zip(tmp_path / "export 2", 2)
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, one)
+        _ingest(case, two)
+        assert _ingest(case, one) == "Export.zip"
+        assert _ingest(case, two) == "Export (2).zip"
+        assert sorted(archive.source_records(case)) == ["Export (2).zip", "Export.zip"]
+        assert case.db.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 4
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+def test_a_moved_archive_keeps_its_name_and_a_different_one_does_not(tmp_path):
+    one = _zip(tmp_path / "export 1", 1)
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, one)
+        archive.close_zips()
+        moved = tmp_path / "moved" / one.name
+        moved.parent.mkdir()
+        shutil.move(str(one), str(moved))
+        # the recorded file is gone and this one holds every registered member
+        assert _ingest(case, moved) == "Export.zip"
+        # gone again, and this one is a different export of that name
+        archive.close_zips()
+        moved.unlink()
+        other = _zip(tmp_path / "export 2", 2)
+        assert _ingest(case, other) == "Export (2).zip"
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+def test_the_rename_is_in_the_audit_log_by_name_only(tmp_path):
+    one = _zip(tmp_path / "export 1", 1)
+    two = _zip(tmp_path / "export 2", 2)
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, one)
+        _ingest(case, two)
+        rows = case.db.conn.execute(
+            "SELECT detail FROM audit WHERE action = 'source-renamed'").fetchall()
+        assert len(rows) == 1
+        assert "Export (2).zip" in rows[0][0]
+        assert str(tmp_path) not in rows[0][0].replace("\\\\", "\\")
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+def test_two_disk_images_of_one_name_are_two_sources(tmp_path):
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    from fatwriter import build_fat32        # pylint: disable=import-error,import-outside-toplevel
+
+    def raw(folder: Path, n: int) -> Path:
+        folder.mkdir(parents=True)
+        p = folder / "disk.img"
+        p.write_bytes(build_fat32([("IMG_0001", "JPG", PICS[n], (2023, 6, 1, 12, 30, 0))]))
+        return p
+
+    one, two = raw(tmp_path / "a", 1), raw(tmp_path / "b", 2)
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        assert _ingest(case, one, stage=True) == "disk.img"
+        assert _ingest(case, two, stage=True) == "disk (2).img"
+        process(case, workers=1, keyframes=1, screen=False)
+        got = {r["source"]: (r["sha256"], r["path"]) for r in case.db.iter_files()}
+        assert got["disk.img"][0] == _sha(PICS[1])
+        assert got["disk (2).img"][0] == _sha(PICS[2])
+        assert got["disk.img"][1] != got["disk (2).img"][1]
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+def _raw_disk(folder: Path, payload: bytes) -> Path:
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    from fatwriter import build_fat32        # pylint: disable=import-error,import-outside-toplevel
+    folder.mkdir(parents=True)
+    p = folder / "disk.img"
+    p.write_bytes(build_fat32([("IMG_0001", "JPG", payload, (2023, 6, 1, 12, 30, 0))]))
+    return p
+
+
+@pytest.mark.parametrize("processed", [False, True], ids=["unhashed", "hashed"])
+def test_a_different_image_is_its_own_source_when_the_first_is_offline(tmp_path, processed):
+    one = _raw_disk(tmp_path / "a", PICS[1])
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, one)
+        if processed:
+            process(case, workers=1, keyframes=1, screen=False)
+        archive.close_zips()
+        (tmp_path / "a").rename(tmp_path / "unplugged")
+        two = _raw_disk(tmp_path / "b", PICS[2])
+        assert _ingest(case, two) == "disk (2).img"
+        assert Path(archive.source_record(case, "disk.img")["path"]) == one.resolve()
+        assert case.db.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 2
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+def test_a_moved_image_keeps_its_name(tmp_path):
+    one = _raw_disk(tmp_path / "a", PICS[1])
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, one)
+        process(case, workers=1, keyframes=1, screen=False)
+        archive.close_zips()
+        (tmp_path / "a").rename(tmp_path / "moved")
+        assert _ingest(case, tmp_path / "moved" / "disk.img") == "disk.img"
+        assert case.db.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 1
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+def test_a_moved_image_set_keeps_its_name_and_another_does_not(tmp_path):
+    import gzip
+    from gleapp.case import image_set_source
+    raid = Path(__file__).parent / "fixtures" / "raid"
+
+    def members(folder: Path, stem: str) -> list[Path]:
+        folder.mkdir()
+        out = []
+        for i in range(4):
+            out.append(folder / f"disk-{i}.img")
+            out[-1].write_bytes(gzip.decompress((raid / f"{stem}-{i}.img.gz").read_bytes()))
+        return out
+
+    def ingest(case, files) -> str:
+        src = image_set_source(files)
+        src.include_other = True
+        ingest_sources(case, [src])
+        archive.close_zips()
+        return src.name
+
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        files = members(tmp_path / "a", "md-r5-ls")
+        assert ingest(case, files) == "disk-0.img"
+        rows = case.db.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
+        assert rows
+        (tmp_path / "a").rename(tmp_path / "moved")
+        assert ingest(case, [tmp_path / "moved" / f.name for f in files]) == "disk-0.img"
+        assert case.db.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == rows
+        (tmp_path / "moved").rename(tmp_path / "unplugged")
+        other = members(tmp_path / "b", "md-r5ls-090")
+        assert ingest(case, other) == "disk-0 (2).img"
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+def test_two_logical_evidence_files_of_one_name_are_two_sources(tmp_path, monkeypatch):
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    # pylint: disable-next=import-error,import-outside-toplevel
+    from test_logical_evidence import L01_SIGNATURE, _Entry, _Image
+    images = {}
+    for n in (1, 2):
+        p = tmp_path / str(n) / "evidence.L01"
+        p.parent.mkdir()
+        p.write_bytes(L01_SIGNATURE + bytes(4096))
+        images[str(p)] = _Image([_Entry("a|one.jpg", PICS[n])],
+                                archive.ewfprobe.FORMAT_L01, [str(p)])
+    monkeypatch.setattr(archive.ewfprobe, "open_ewf", lambda path, *a, **k: images[str(path)])
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        one, two = (Path(p) for p in images)
+        assert _ingest(case, one) == "evidence.L01"
+        assert _ingest(case, two) == "evidence (2).L01"
+        assert _ingest(case, one) == "evidence.L01"
+        process(case, workers=1, keyframes=1, screen=False)
+        assert {r["source"]: r["sha256"] for r in case.db.iter_files()} == {
+            "evidence.L01": _sha(PICS[1]), "evidence (2).L01": _sha(PICS[2])}
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+def test_names_that_give_one_staging_folder_keep_their_copies_apart(tmp_path):
+    """Export.zip, Export.tar and export-2.zip: three names, each with its own folder,
+    the last against the number the second was given."""
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, _zip(tmp_path / "1", 1), stage=True)
+        _ingest(case, _tar(tmp_path / "2", 2), stage=True)
+        _ingest(case, _zip(tmp_path / "3", 1, "export-2.zip"), stage=True)
+        process(case, workers=1, keyframes=1, screen=False)
+        for name, n in (("Export.zip", 1), ("Export.tar", 2), ("export-2.zip", 1)):
+            assert _hashes(case, name) == {k: _sha(v) for k, v in _members(n).items()}
+        paths = [r["path"].lower() for r in case.db.iter_files()]
+        assert len(set(paths)) == 6
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+def test_a_case_made_before_folders_were_recorded_keeps_its_copies(tmp_path):
+    one = _zip(tmp_path / "1", 1)
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, one, stage=True)
+        case.db.conn.execute("DELETE FROM meta WHERE key LIKE '%:slug'")
+        case.db.commit()
+        before = sorted(r["path"] for r in case.db.iter_files())
+        assert _ingest(case, one, stage=True) == "Export.zip"
+        _ingest(case, _tar(tmp_path / "2", 2), stage=True)
+        assert sorted(r["path"] for r in case.db.iter_files(
+            "source = ?", ("Export.zip",))) == before
+        assert len({r["path"] for r in case.db.iter_files()}) == 4
+        assert all(Path(p).read_bytes() in _members(1).values() for p in before)
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+@pytest.mark.parametrize("name, file, want", [
+    ("Export.zip", "Export.zip", "Export (2).zip"),
+    ("dump.tar.gz", "dump.tar.gz", "dump (2).tar.gz"),
+    ("iPhone 15.2", "Export.zip", "iPhone 15.2 (2)"),
+])
+def test_the_number_goes_before_the_files_own_extension(name, file, want):
+    assert archive._numbered(name, Path(file), 2) == want     # pylint: disable=protected-access

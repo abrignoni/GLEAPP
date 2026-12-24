@@ -369,7 +369,7 @@ Beside the menu:
 
 | Button | What it does |
 |---|---|
-| **+ Add evidence…** | Ingests another folder, extraction archive, disk image (E01 or raw), Project VIC / job JSON or C4All index XML into this case. |
+| **+ Add evidence…** | Ingests another folder, extraction archive, disk image (E01 or raw), Project VIC / job JSON or C4All index XML into this case. An archive or image whose name the case already uses for a different one is added with a number, `Export (2).zip`, and Processing history says so. |
 | **⇤ Close case** | Snapshots first. |
 | **Details pane**, **Export report** | Toggle the pane; open the export dialog. |
 | **↻ Refresh** | Re-runs the current filter, so files that no longer match (e.g. ones you just categorized) drop out. |

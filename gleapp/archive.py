@@ -1185,6 +1185,157 @@ def _meta_key(name: str) -> str:
     return f"archive:{name}"
 
 
+def _default_slug(path: Path, fmt: str | None) -> str:
+    """The folder under ``staged/`` an archive's file name gives its copies."""
+    if fmt in (FORMAT_TAR, FORMAT_TAR_COMPRESSED):
+        return _slug(path.name.split(".")[0] or path.stem)
+    return _slug(path.stem)
+
+
+def _stage_slug(case, name: str, path: Path, fmt: str | None) -> str:
+    """The folder under ``staged/`` a source's copies go in: the one recorded for it
+    (``claim_source_name``), otherwise the one its file name gives, which is where a
+    case made before it was recorded has them."""
+    return case.db.get_meta(f"{_meta_key(name)}:slug") or _default_slug(path, fmt)
+
+
+def _is_moved_set(case, name: str, rec: dict, given: list[str]) -> bool:
+    """True when ``given`` are the member images of ``name``, in any order, each
+    matched by its size and own hash as ``_relink_set`` matches them."""
+    members = rec["members"]
+    idents = {p: _member_ident(Path(p)) for p in given}
+    if len(idents) != len(members) or None in idents.values():
+        return False
+    chosen: list[str] = []
+    for m in members:
+        hit = next((p for p, (size, digest, fmt) in idents.items()
+                    if p not in chosen and size == m.get("media_size")
+                    and _family(fmt) == _family(m.get("format") or fmt)
+                    and (digest == m["media_hash"] if m.get("media_hash")
+                         else Path(p).name == Path(m["path"]).name)), None)
+        if hit is None:
+            return False
+        chosen.append(hit)
+    if not _weak_identity(rec):
+        return True
+    moved = {**rec, "path": chosen[0],
+             "members": [{**m, "path": p} for m, p in zip(members, chosen)]}
+    try:
+        return not _verify_row_hashes(case, name, moved, limit=1, skip_nested=True)
+    finally:
+        _drop_image(image_ref(moved))
+
+
+def _is_moved(case, name: str, rec: dict, src, path: Path, fmt: str) -> bool:
+    """True when ``src`` holds what the case registered as ``name``, checked as a
+    relink checks it (``relink_source``)."""
+    if _family(rec["format"]) != _family(fmt):
+        return False
+    if fmt == FORMAT_ZIP:
+        with zipfile.ZipFile(path) as zf:
+            return not _verify_members(case, name, zf, limit=1, skip_nested=True)
+    if fmt == FORMAT_LOGICAL:
+        with _private_logical(path) as (img, lock):
+            return not _verify_logical(case, name, img, lock, limit=1, skip_nested=True)
+    if fmt not in IMAGE_FORMATS:
+        return not _verify_tar_members(case, name, _tar_index(path), limit=1,
+                                       skip_nested=True)
+    given = [os.fspath(p) for p in (getattr(src, "members", None) or [])] or [str(path)]
+    if rec.get("members"):
+        return _is_moved_set(case, name, rec, given)
+    if len(given) > 1:
+        return False
+    with _open_image_file(path) as img:
+        if _verify_image(case, name, rec, img, limit=1, skip_nested=True):
+            return False
+    if not _weak_identity(rec):
+        return True
+    try:
+        return not _verify_row_hashes(case, name, {**rec, "path": str(path), "format": fmt},
+                                      limit=1, skip_nested=True)
+    finally:
+        _drop_image(str(path))
+
+
+def _is_registered_as(case, name: str, rec: dict, src, path: Path, fmt: str) -> bool:
+    """True when ``src`` is the archive the case registered as ``name``: the recorded
+    file (or another segment of its set), or, where that file is gone, one that holds
+    what the case registered from it. An archive that cannot be checked is not taken
+    as the same one: two sources lose nothing, one source for two archives does."""
+    old = Path(rec["path"])
+    try:
+        if old.exists():
+            if fmt == FORMAT_LOGICAL:
+                with _private_logical(path) as (img, _lock):
+                    return _same_set_location(old, img)
+            if fmt in IMAGE_FORMATS:
+                return disk_identity(old) == disk_identity(path)
+            return os.path.samefile(old, path)
+        return _is_moved(case, name, rec, src, path, fmt)
+    except (ArchiveUnavailable, *_IMAGE_ERRORS, OSError, ValueError, zipfile.BadZipFile,
+            tarfile.TarError, EOFError):
+        return False
+
+
+def _numbered(name: str, path: Path, n: int) -> str:
+    """``Export.zip`` as ``Export (2).zip``; a name that is not the file's own, given
+    in a job file, is numbered at its end."""
+    ext = path.suffix
+    if path.stem.lower().endswith(".tar"):
+        ext = path.name[len(path.stem) - 4:]
+    if not ext or not name.endswith(ext) or name == ext:
+        return f"{name} ({n})"
+    return f"{name[:-len(ext)]} ({n}){ext}"
+
+
+def _claim_slug(case, name: str, path: Path, fmt: str) -> None:
+    """Record a staging folder for a new source that no other source uses.
+    ``Export.zip`` and ``Export.tar`` are two names and gave one folder, where a
+    member at the same path in both had one place for its copy."""
+    key = f"{_meta_key(name)}:slug"
+    if fmt == FORMAT_LOGICAL or case.db.get_meta(key):
+        return                      # logical evidence is staged by its source's name
+    # compared without case, as Windows and macOS compare folder names
+    taken = {_stage_slug(case, other, Path(rec["path"]), rec["format"]).lower()
+             for other, rec in source_records(case).items() if other != name}
+    base = slug = _default_slug(path, fmt)
+    n = 2
+    while slug.lower() in taken:
+        slug = f"{base}-{n}"
+        n += 1
+    case.db.set_meta(key, slug)
+
+
+def claim_source_name(case, src) -> str:
+    """Give an archive source a name no other source of the case holds (issue 365).
+
+    Sources are keyed by name, which is the file name unless one was given, so a
+    second ``Export.zip`` from another folder used to become the first one. A source
+    whose name the case already holds keeps it when it is the same archive
+    (``_is_registered_as``), so a re-ingest or a moved archive reads as before; a
+    different archive is named ``Export (2).zip``. A new source also gets a staging
+    folder of its own (``_claim_slug``). Returns the name, also set on ``src``."""
+    path = Path(src.path).resolve()
+    fmt = archive_format(path)
+    if fmt is None:
+        return src.name             # ingest_archive refuses it and says why
+    given, name, n = src.name, src.name, 2
+    while (rec := source_record(case, name)) is not None:
+        if _is_registered_as(case, name, rec, src, path, fmt):
+            src.name = name
+            return name
+        name = _numbered(given, path, n)
+        n += 1
+    _claim_slug(case, name, path, fmt)
+    if name != given:
+        case.db.audit_log(case.examiner, "source-renamed", json.dumps({
+            # names only: the folders are the examiner's own disk
+            "given": given, "name": name,
+            "reason": "another source of the case already has this name"}))
+    src.name = name
+    return name
+
+
 def source_record(case, name: str) -> dict | None:
     """What the case recorded about an archive source, or None if ``name`` is not one.
     Read under the case lock, so a relink is seen whole or not at all."""
@@ -3190,7 +3341,7 @@ def _record_set(case, src, ref: MemberSet, idents: list[dict], raid_lines: list[
 
 
 def _ingest_zip(case, src, zip_path: Path, *, count: int, progress) -> int:
-    slug = _slug(zip_path.stem)
+    slug = _stage_slug(case, src.name, zip_path, FORMAT_ZIP)
     staged_dir = case.staged_dir
     stage = bool(getattr(src, "stage", False))
     max_bytes = src.max_bytes
@@ -4143,7 +4294,7 @@ def _ingest_image_walk(case, src, image_path: Path, fmt: str, *, count: int,
     ``ref``, a ``MemberSet``, reads several member images as this one source;
     ``image_path`` is then the first of them.
     """
-    slug = _slug(image_path.stem)
+    slug = _stage_slug(case, src.name, image_path, fmt)
     staged_dir = case.staged_dir
     stage = bool(getattr(src, "stage", False))
     max_bytes = src.max_bytes
@@ -4661,7 +4812,7 @@ def _ingest_ewf(case, src, image_path: Path, fmt: str, *, count: int, progress,
     bytes were a live file or a deleted one. The offset is the provenance, and
     the date columns are left empty rather than filled with something else's date.
     """
-    slug = _slug(image_path.stem)
+    slug = _stage_slug(case, src.name, image_path, fmt)
     staged_dir = case.staged_dir
     stage = bool(getattr(src, "stage", False))
     max_bytes = src.max_bytes
@@ -4793,7 +4944,7 @@ def _ingest_tar(case, src, tar_path: Path, fmt: str, *, count: int, progress) ->
     """One streaming pass: header, first bytes and data offset of every member, and the
     copy itself when staging. A compressed tar is staged whatever the source asked,
     because its members cannot be seeked to later."""
-    slug = _slug(tar_path.name.split(".")[0] or tar_path.stem)
+    slug = _stage_slug(case, src.name, tar_path, fmt)
     staged_dir = case.staged_dir
     compressed = fmt == FORMAT_TAR_COMPRESSED
     stage = bool(getattr(src, "stage", False)) or compressed
@@ -5576,7 +5727,7 @@ def recover_deleted(case, name: str, *, progress=None) -> tuple[int, set]:
     rec = _require(case, name)
     if rec["format"] not in IMAGE_FORMATS:
         raise ValueError(f"{name} is not an image source; only a disk image is recovered from")
-    slug = _slug(Path(rec["path"]).stem)
+    slug = _stage_slug(case, name, Path(rec["path"]), rec["format"])
     staged_dir = case.staged_dir
     src_obj = _CarveSource(name, rec["path"], case)
     max_bytes = None
