@@ -157,6 +157,18 @@ def probe_video(path: str | Path) -> dict:
         cap.release()
 
 
+def _count_frames(path: str | Path) -> int:
+    """How many frames decode when the video is read in order from the start."""
+    cap = cv2.VideoCapture(str(path))  # pylint: disable=no-member
+    try:
+        n = 0
+        while cap.grab():
+            n += 1
+        return n
+    finally:
+        cap.release()
+
+
 def extract_keyframes(
     path: str | Path,
     thumb_dir: Path,
@@ -172,8 +184,15 @@ def extract_keyframes(
             return out
         fps = cap.get(cv2.CAP_PROP_FPS) or 0
         total = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
-        if total <= 0 or fps <= 0:
+        if fps <= 0:
             return out
+        counted = total <= 0
+        if counted:
+            # No usable frame count: an .flv cut off partway with no duration in its
+            # header gives a negative one, although its frames decode. Count them.
+            total = _count_frames(path)
+            if total <= 0:
+                return out
         picks = list(dict.fromkeys(
             np.linspace(0, total - 1, num=min(count, int(total)), dtype=int).tolist()))
 
@@ -185,17 +204,18 @@ def extract_keyframes(
             thumb.save(thumb_dir / name, "JPEG", quality=82)
             out.append((fno / fps, name, pil))
 
-        for i, fno in enumerate(picks):
+        # with no length to go by, a seek is not relied on: read in order below
+        for i, fno in enumerate([] if counted else picks):
             cap.set(cv2.CAP_PROP_POS_FRAMES, int(fno))
             ok, frame = cap.read()
             if ok:
                 keep(i, fno, frame)
         if out:
             return out
-        # Seeking by frame number read nothing. OpenCV cannot seek in a stream with
-        # no index, an MPEG transport stream (.ts, and every HLS segment) among
-        # them, although reading it in order works. Read it in order, once, and
-        # keep the frames that were asked for.
+        # Seeking by frame number read nothing, or was not tried. OpenCV cannot seek
+        # in a stream with no index, an MPEG transport stream (.ts, and every HLS
+        # segment) among them, although reading it in order works. Read it in order,
+        # once, and keep the frames that were asked for.
         cap.release()
         cap = cv2.VideoCapture(str(path))  # pylint: disable=no-member
         wanted = {fno: i for i, fno in enumerate(picks)}

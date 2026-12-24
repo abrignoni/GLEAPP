@@ -14,5 +14,6 @@
 *.mbtiles -text
 *.ts -text
 *.mp4 -text
+*.flv -text
 *.m4s -text
 *.emf -text
