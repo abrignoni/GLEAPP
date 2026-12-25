@@ -217,22 +217,8 @@ def test_a_different_image_is_its_own_source_when_the_first_is_offline(tmp_path,
         case.close()
 
 
-def test_a_moved_raw_image_with_unhashed_files_is_not_assumed_the_same(tmp_path):
-    """A raw image is identified by its size and its first and last 4 MiB; what is
-    between them is told apart by the hashes of the files in it."""
-    one = _raw_disk(tmp_path / "a", PICS[1])
-    case = open_case(tmp_path / "case", create=True, examiner="t")
-    try:
-        _ingest(case, one)
-        archive.close_zips()
-        (tmp_path / "a").rename(tmp_path / "moved")
-        assert _ingest(case, tmp_path / "moved" / "disk.img") == "disk (2).img"
-    finally:
-        archive.close_zips()
-        case.close()
-
-
-def test_a_moved_image_keeps_its_name(tmp_path):
+def test_a_moved_raw_image_is_its_own_source_until_it_is_relinked(tmp_path):
+    """Nothing the case records says a raw image is the same one throughout."""
     one = _raw_disk(tmp_path / "a", PICS[1])
     case = open_case(tmp_path / "case", create=True, examiner="t")
     try:
@@ -240,14 +226,41 @@ def test_a_moved_image_keeps_its_name(tmp_path):
         process(case, workers=1, keyframes=1, screen=False)
         archive.close_zips()
         (tmp_path / "a").rename(tmp_path / "moved")
-        assert _ingest(case, tmp_path / "moved" / "disk.img") == "disk.img"
+        moved = tmp_path / "moved" / "disk.img"
+        archive.relink_source(case, "disk.img", moved)
+        assert _ingest(case, moved) == "disk.img"
         assert case.db.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 1
+        archive.close_zips()
+        (tmp_path / "moved").rename(tmp_path / "again")
+        assert _ingest(case, tmp_path / "again" / "disk.img") == "disk (2).img"
     finally:
         archive.close_zips()
         case.close()
 
 
-def test_a_moved_image_set_keeps_its_name_and_another_does_not(tmp_path):
+@pytest.mark.parametrize("processed", [False, True], ids=["unhashed", "hashed"])
+def test_a_moved_acquisition_with_its_own_hash_keeps_its_name(tmp_path, processed):
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    from ewfwriter import write_ewf          # pylint: disable=import-error,import-outside-toplevel
+    raw = _raw_disk(tmp_path / "raw", PICS[1]).read_bytes()
+    (tmp_path / "a").mkdir()
+    one = Path(write_ewf(tmp_path / "a", "disk", raw)[0])
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, one)
+        if processed:
+            process(case, workers=1, keyframes=1, screen=False)
+        _release()
+        (tmp_path / "a").rename(tmp_path / "moved")
+        assert _ingest(case, tmp_path / "moved" / one.name) == one.name
+        assert case.db.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 1
+    finally:
+        _release()
+        case.close()
+
+
+def test_a_relinked_image_set_keeps_its_name_and_another_does_not(tmp_path):
     import gzip
     from gleapp.case import image_set_source
     raid = Path(__file__).parent / "fixtures" / "raid"
@@ -276,7 +289,10 @@ def test_a_moved_image_set_keeps_its_name_and_another_does_not(tmp_path):
         rows = case.db.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
         assert rows
         (tmp_path / "a").rename(tmp_path / "moved")
-        assert ingest(case, [tmp_path / "moved" / f.name for f in files]) == "disk-0.img"
+        there = [tmp_path / "moved" / f.name for f in files]
+        archive.relink_source(case, "disk-0.img", there)
+        archive.close_zips()
+        assert ingest(case, there) == "disk-0.img"
         assert case.db.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == rows
         (tmp_path / "moved").rename(tmp_path / "unplugged")
         other = members(tmp_path / "b", "md-r5ls-090")
@@ -531,7 +547,7 @@ def test_a_moved_compressed_tar_keeps_its_name(tmp_path):
         case.close()
 
 
-@pytest.mark.parametrize("moved", [False, True], ids=["in place", "moved"])
+@pytest.mark.parametrize("moved", [False, True], ids=["raw in place", "E01 moved"])
 def test_a_set_given_with_another_disk_first_is_the_same_source(tmp_path, moved):
     """A set takes its name from the first disk picked."""
     import gzip
@@ -539,10 +555,18 @@ def test_a_set_given_with_another_disk_first_is_the_same_source(tmp_path, moved)
     raid = Path(__file__).parent / "fixtures" / "raid"
     folder = tmp_path / "a"
     folder.mkdir()
-    names = [f"disk-{i}.img" for i in range(4)]
-    for i, name in enumerate(names):
-        (folder / name).write_bytes(gzip.decompress(
-            (raid / f"md-r5-ls-{i}.img.gz").read_bytes()))
+    disks = [gzip.decompress((raid / f"md-r5-ls-{i}.img.gz").read_bytes()) for i in range(4)]
+    if moved:                       # a moved raw disk has no hash to be known by
+        import sys
+        sys.path.insert(0, str(Path(__file__).parent))
+        # pylint: disable-next=import-error,import-outside-toplevel
+        from ewfwriter import write_ewf
+        names = [Path(write_ewf(folder, f"disk-{i}", d)[0]).name for i, d in enumerate(disks)]
+    else:
+        names = [f"disk-{i}.img" for i in range(4)]
+        for name, disk in zip(names, disks):
+            (folder / name).write_bytes(disk)
+    first = names[0]
 
     def ingest(case, paths, name=None) -> str:
         src = image_set_source(paths, name=name)
@@ -553,25 +577,26 @@ def test_a_set_given_with_another_disk_first_is_the_same_source(tmp_path, moved)
 
     def rows(case):
         return [(r["id"], r["path"], r["volume_base"], r["sha256"])
-                for r in case.db.iter_files("source = ?", ("disk-0.img",))]
+                for r in case.db.iter_files("source = ?", (first,))]
 
     case = open_case(tmp_path / "case", create=True, examiner="t")
     try:
-        assert ingest(case, [folder / n for n in names]) == "disk-0.img"
+        assert ingest(case, [folder / n for n in names]) == first
         process(case, workers=1, keyframes=1, screen=False)
         archive.close_zips()
         before = rows(case)
         if moved:
+            gc.collect()
             folder = folder.rename(tmp_path / "moved")
         turned = [folder / n for n in names[2:] + names[:2]]
-        assert ingest(case, turned) == "disk-0.img"
+        assert ingest(case, turned) == first
         assert rows(case) == before
         assert case.db.conn.execute(
             "SELECT COUNT(*) FROM files").fetchone()[0] == len(before)
-        members = archive.source_record(case, "disk-0.img")["members"]
+        members = archive.source_record(case, first)["members"]
         assert [Path(m["path"]).name for m in members] == names
         # only some of its disks, or a name the examiner gave, is still another source
-        assert ingest(case, turned[:3]) == "disk-2.img"
+        assert ingest(case, turned[:3]) == names[2]
         assert ingest(case, turned, name="Server") == "Server"
     finally:
         archive.close_zips()
@@ -643,6 +668,8 @@ def test_a_different_archive_at_the_same_path_is_its_own_source(tmp_path, make, 
         (tmp_path / "drive 1").rename(mnt)
         assert _ingest(case, mnt / first, stage) == first
         _release()
+        if make is _raw:            # moved, and with no hash to be known by
+            archive.relink_source(case, second, tmp_path / "drive 2" / first)
         assert _ingest(case, tmp_path / "drive 2" / first, stage) == second
         assert _by_source(case) == {first: _pictures(1), second: _pictures(2)}
     finally:
@@ -661,6 +688,8 @@ def test_an_archive_with_only_a_new_modified_time_keeps_its_name(tmp_path, make,
         archive.close_zips()
         _touch(p)
         assert archive.source_status(case)[0]["status"] == "changed"
+        if make is _raw:            # it has no hash to say that only the time is new
+            archive.relink_source(case, p.name, p)
         assert _ingest(case, p, stage) == p.name
         assert [s["status"] for s in archive.source_status(case)] == ["ok"]
         assert _by_source(case) == {p.name: _pictures(1)}
@@ -735,6 +764,8 @@ def test_a_set_at_the_same_paths_is_checked_disk_by_disk(tmp_path):
         archive.close_zips()
         rows = _by_source(case)
         _touch(files[2])
+        archive.relink_source(case, "disk-0.img", files)
+        archive.close_zips()
         assert ingest(case) == "disk-0.img"
         assert _by_source(case) == rows
         mnt.rename(tmp_path / "drive 1")
@@ -838,6 +869,42 @@ def test_an_older_case_relinked_to_another_file_name_keeps_its_copies(tmp_path, 
         assert sources[0].name == one.name
         assert sorted(r["path"] for r in case.db.iter_files(
             "source = ?", (one.name,))) == paths
+    finally:
+        _release()
+        case.close()
+
+
+def test_a_later_image_of_the_same_disk_is_its_own_source(tmp_path):
+    """The first image is offline. The second is the same size, with the same first and
+    last 4 MiB and every registered file, and a picture where the first had none."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    from fatwriter import build_fat32        # pylint: disable=import-error,import-outside-toplevel
+    when = (2023, 6, 1, 12, 30, 0)
+
+    def image(folder: str, blob: bytes) -> Path:
+        (tmp_path / folder).mkdir()
+        p = tmp_path / folder / "disk.img"
+        p.write_bytes(build_fat32([
+            ("IMG_0001", "JPG", PICS[1], when), ("FILLER", "BIN", bytes(6 << 20), when),
+            ("BLOB", "BIN", blob, when)], clusters=40_000))
+        return p
+
+    one = image("1", bytes(len(PICS[2])))
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, one)
+        process(case, workers=1, keyframes=1, screen=False)
+        _release()
+        (tmp_path / "1").rename(tmp_path / "unplugged")
+        two = image("2", PICS[2])
+        a, b = (tmp_path / "unplugged" / "disk.img").read_bytes(), two.read_bytes()
+        assert len(a) == len(b) and a != b
+        assert (a[:4 << 20], a[-(4 << 20):]) == (b[:4 << 20], b[-(4 << 20):])
+        assert _ingest(case, two) == "disk (2).img"
+        process(case, workers=1, keyframes=1, screen=False)
+        assert _by_source(case) == {"disk.img": [_sha(PICS[1])],
+                                    "disk (2).img": sorted([_sha(PICS[1]), _sha(PICS[2])])}
     finally:
         _release()
         case.close()

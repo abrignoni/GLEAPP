@@ -1224,8 +1224,8 @@ def _recorded_paths(rec: dict) -> list[str]:
     return [m["path"] for m in rec.get("members") or []] or [rec["path"]]
 
 
-def _is_moved_set(case, name: str, rec: dict, src) -> bool:
-    """True when ``src`` is given the member images of ``name``, in any order, each
+def _is_moved_set(rec: dict, src) -> bool:
+    """True when ``src`` is given the member images ``rec`` names, in any order, each
     matched by its size and own hash as ``_relink_set`` matches them. They are put
     in the recorded order, which is the one the set's rows are read by."""
     given = _source_paths(src)
@@ -1243,54 +1243,30 @@ def _is_moved_set(case, name: str, rec: dict, src) -> bool:
         if hit is None:
             return False
         chosen.append(hit)
-    if _weak_identity(rec) and not _same_image_rows(case, name, {
-            **rec, "path": chosen[0],
-            "members": [{**m, "path": p} for m, p in zip(members, chosen)]}):
-        return False
     if len(chosen) > 1:
         src.members = chosen
     return True
-
-
-def _recorded_hashes(case, name: str) -> dict[str, str] | None:
-    """``path in the source -> SHA-256`` of every file registered from ``name``, or
-    None when there is none or one has not been hashed: nothing then says what the
-    bytes were."""
-    got = {r["orig_path"]: r["sha256"] for r in case.db.iter_files("source = ?", (name,))
-           if r["container_id"] is None}
-    return got if got and all(got.values()) else None
-
-
-def _same_image_rows(case, name: str, moved: dict) -> bool:
-    """True when every file of ``name`` is hashed and reads back the same from the
-    image ``moved`` names. For an image whose own identity is weak."""
-    if _recorded_hashes(case, name) is None:
-        return False
-    try:
-        return not _verify_row_hashes(case, name, moved, limit=1, skip_nested=True)
-    finally:
-        _drop_image(image_ref(moved))
 
 
 def _is_moved(case, name: str, rec: dict, src, path: Path, fmt: str) -> bool:
     """True when ``src`` holds what the case registered as ``name``, checked as a
     relink checks it (``relink_source``), and more strictly, as nobody has said this
     is the same archive: a zip has to list the same members, registered or not, a tar has
-    to be the same bytes throughout, and an image with no hash of its own has to hold the
-    recorded bytes of every file. A zip or a tar of a case made before its ``identity``
-    was kept has nothing to compare, and is not assumed the same."""
+    to be the same bytes throughout, and an image has to have the acquiring tool's hash.
+    A raw image has none: a later image of the same disk can agree on its size, its ends
+    and every registered file, and hold more. It has to be relinked, as does a zip or a
+    tar of a case made before its ``identity`` was kept."""
+    if fmt in IMAGE_FORMATS and _weak_identity(rec):
+        return False
     if fmt in IMAGE_FORMATS and rec.get("members"):
-        return _is_moved_set(case, name, rec, src)      # each disk's own format is compared
+        return _is_moved_set(rec, src)      # each disk's own format is compared
     if _family(rec["format"]) != _family(fmt):
         return False
     if fmt in IMAGE_FORMATS:
         if len(_source_paths(src)) > 1:
             return False
         with _open_image_file(path) as img:
-            if _verify_image(case, name, rec, img, limit=1, skip_nested=True):
-                return False
-        return not _weak_identity(rec) or _same_image_rows(
-            case, name, {**rec, "path": str(path), "format": fmt})
+            return not _verify_image(case, name, rec, img, limit=1, skip_nested=True)
     if fmt == FORMAT_LOGICAL:
         with _private_logical(path) as (img, lock):
             return not _verify_logical(case, name, img, lock, limit=1, skip_nested=True)
