@@ -36,8 +36,10 @@ merge-base comparison, so an import it cannot resolve counts as introduced.
 
 ## Windows runs the whole suite, with sqlite3 installed
 
-`windows-smoke` imports every module and then runs the full suite. It installs the
-`sqlite3` CLI with chocolatey because `hashstore` shells out to it for NSRL deltas and
+`windows-tests` imports every module and then runs the full suite, `windows-window` opens
+the desktop window over WebView2, and `windows-smoke`, the required check, passes only when
+both passed. It runs with `if: always()`, because GitHub counts a skipped required check as
+passed. `windows-tests` installs the `sqlite3` CLI with chocolatey because `hashstore` shells out to it for NSRL deltas and
 Windows does not ship it. Without that, the one test covering that path skipped on
 Windows, and a skipped test reports green.
 
