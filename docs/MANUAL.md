@@ -369,7 +369,7 @@ Beside the menu:
 
 | Button | What it does |
 |---|---|
-| **+ Add evidence…** | Ingests another folder, extraction archive, disk image (E01 or raw), Project VIC / job JSON or C4All index XML into this case. An archive or image whose name the case already uses for a different one is added with a number, `Export (2).zip`, and Processing history says so. |
+| **+ Add evidence…** | Ingests another folder, extraction archive, disk image (E01 or raw), Project VIC / job JSON or C4All index XML into this case. An archive or image whose name the case already uses for a different one is added with a number, `Export (2).zip`, and Processing history says so. A raw image that was moved, or has a new modified time, has to be relinked (**Relink…** in the banner about a missing or changed source) and not added again: it carries no hash to show it is the same one, so adding it again makes a second source and lists its files twice. The same goes for an acquisition whose tool recorded no hash. |
 | **⇤ Close case** | Snapshots first. |
 | **Details pane**, **Export report** | Toggle the pane; open the export dialog. |
 | **↻ Refresh** | Re-runs the current filter, so files that no longer match (e.g. ones you just categorized) drop out. |
