@@ -215,6 +215,21 @@ def test_a_different_image_is_its_own_source_when_the_first_is_offline(tmp_path,
         case.close()
 
 
+def test_a_moved_raw_image_with_unhashed_files_is_not_assumed_the_same(tmp_path):
+    """A raw image is identified by its size and its first and last 4 MiB; what is
+    between them is told apart by the hashes of the files in it."""
+    one = _raw_disk(tmp_path / "a", PICS[1])
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, one)
+        archive.close_zips()
+        (tmp_path / "a").rename(tmp_path / "moved")
+        assert _ingest(case, tmp_path / "moved" / "disk.img") == "disk (2).img"
+    finally:
+        archive.close_zips()
+        case.close()
+
+
 def test_a_moved_image_keeps_its_name(tmp_path):
     one = _raw_disk(tmp_path / "a", PICS[1])
     case = open_case(tmp_path / "case", create=True, examiner="t")
@@ -254,6 +269,8 @@ def test_a_moved_image_set_keeps_its_name_and_another_does_not(tmp_path):
     try:
         files = members(tmp_path / "a", "md-r5-ls")
         assert ingest(case, files) == "disk-0.img"
+        process(case, workers=1, keyframes=1, screen=False)
+        archive.close_zips()
         rows = case.db.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
         assert rows
         (tmp_path / "a").rename(tmp_path / "moved")
@@ -338,3 +355,110 @@ def test_a_case_made_before_folders_were_recorded_keeps_its_copies(tmp_path):
 ])
 def test_the_number_goes_before_the_files_own_extension(name, file, want):
     assert archive._numbered(name, Path(file), 2) == want     # pylint: disable=protected-access
+
+
+def test_a_numbered_archive_given_again_is_not_taken_for_an_offline_first_one(tmp_path):
+    """The second export holds all of the first and more, so it also passes for the
+    first one moved; where it was recorded is looked at before that."""
+    one = _zip(tmp_path / "1", 1)
+    two = tmp_path / "2" / "Export.zip"
+    two.parent.mkdir()
+    with zipfile.ZipFile(two, "w") as zf:
+        for k, v in {**_members(1), "DCIM/100APPLE/LATER.JPG": OWN[2]}.items():
+            zf.writestr(k, v)
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        assert _ingest(case, one) == "Export.zip"
+        assert _ingest(case, two) == "Export (2).zip"
+        archive.close_zips()
+        (tmp_path / "1").rename(tmp_path / "unplugged")
+        assert _ingest(case, two) == "Export (2).zip"
+        assert Path(archive.source_record(case, "Export.zip")["path"]) == one.resolve()
+        assert case.db.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 5
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+@pytest.mark.parametrize("processed", [False, True], ids=["unhashed", "hashed"])
+@pytest.mark.parametrize("stage", [False, True], ids=["reference", "staged"])
+def test_a_tar_with_the_same_headers_and_other_bytes_is_its_own_source(
+        tmp_path, stage, processed):
+    """Same paths, sizes and times; a tar records no checksum of a member."""
+    one = _tar(tmp_path / "1", 1)
+    data = one.read_bytes()
+    pic = PICS[1]
+    changed = pic[:-3] + bytes([pic[-3] ^ 0xFF]) + pic[-2:]
+    assert data.count(pic) == 1
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, one, stage)
+        if processed:
+            process(case, workers=1, keyframes=1, screen=False)
+        archive.close_zips()
+        (tmp_path / "1").rename(tmp_path / "unplugged")
+        two = tmp_path / "2" / "Export.tar"
+        two.parent.mkdir()
+        two.write_bytes(data.replace(pic, changed))
+        assert _ingest(case, two, stage) == "Export (2).tar"
+        assert Path(archive.source_record(case, "Export.tar")["path"]) == one.resolve()
+        assert case.db.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 4
+        if stage:
+            held = {r["source"]: Path(r["path"]).read_bytes()
+                    for r in case.db.iter_files("orig_path = ?", (SHARED,))}
+            assert held == {"Export.tar": pic, "Export (2).tar": changed}
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+def test_a_moved_tar_the_case_has_hashed_keeps_its_name(tmp_path):
+    one = _tar(tmp_path / "1", 1)
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, one)
+        process(case, workers=1, keyframes=1, screen=False)
+        archive.close_zips()
+        (tmp_path / "1").rename(tmp_path / "moved")
+        assert _ingest(case, tmp_path / "moved" / "Export.tar") == "Export.tar"
+        assert case.db.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 2
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+def test_an_image_set_is_the_same_source_only_with_all_the_same_disks(tmp_path):
+    import gzip
+    from gleapp.case import image_set_source
+    raid = Path(__file__).parent / "fixtures" / "raid"
+    files = []
+    for i in range(4):
+        files.append(tmp_path / f"disk-{i}.img")
+        files[-1].write_bytes(gzip.decompress((raid / f"md-r5-ls-{i}.img.gz").read_bytes()))
+
+    def ingest(case, paths) -> str:
+        src = image_set_source(paths)
+        src.include_other = True
+        ingest_sources(case, [src])
+        return src.name
+
+    def paths(case, name):
+        return [Path(m["path"]).name for m in archive.source_record(case, name)["members"]]
+
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        assert ingest(case, files) == "disk-0.img"
+        rows = [dict(r) for r in case.db.iter_files("source = ?", ("disk-0.img",))]
+        # the first disk alone, then a set that shares only some of the disks
+        assert ingest(case, files[:1]) == "disk-0 (2).img"
+        assert ingest(case, files[:3]) == "disk-0 (3).img"
+        # the same disks, the others in another order: the same set, in its own order
+        assert ingest(case, [files[0], files[3], files[1], files[2]]) == "disk-0.img"
+        assert paths(case, "disk-0.img") == [f.name for f in files]
+        assert paths(case, "disk-0 (3).img") == [f.name for f in files[:3]]
+        after = [dict(r) for r in case.db.iter_files("source = ?", ("disk-0.img",))]
+        assert [(r["id"], r["path"], r["volume_base"]) for r in after] \
+            == [(r["id"], r["path"], r["volume_base"]) for r in rows]
+    finally:
+        archive.close_zips()
+        case.close()

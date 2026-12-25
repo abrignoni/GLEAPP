@@ -1199,9 +1199,22 @@ def _stage_slug(case, name: str, path: Path, fmt: str | None) -> str:
     return case.db.get_meta(f"{_meta_key(name)}:slug") or _default_slug(path, fmt)
 
 
-def _is_moved_set(case, name: str, rec: dict, given: list[str]) -> bool:
-    """True when ``given`` are the member images of ``name``, in any order, each
-    matched by its size and own hash as ``_relink_set`` matches them."""
+def _source_paths(src) -> list[str]:
+    """Every file a source was given as: its member images, or its one path."""
+    return [os.fspath(p) for p in (getattr(src, "members", None) or [])] or [
+        str(Path(src.path).resolve())]
+
+
+def _recorded_paths(rec: dict) -> list[str]:
+    """Every file the case recorded a source from, in the order it was read."""
+    return [m["path"] for m in rec.get("members") or []] or [rec["path"]]
+
+
+def _is_moved_set(case, name: str, rec: dict, src) -> bool:
+    """True when ``src`` is given the member images of ``name``, in any order, each
+    matched by its size and own hash as ``_relink_set`` matches them. They are put
+    in the recorded order, which is the one the set's rows are read by."""
+    given = _source_paths(src)
     members = rec["members"]
     idents = {p: _member_ident(Path(p)) for p in given}
     if len(idents) != len(members) or None in idents.values():
@@ -1216,62 +1229,116 @@ def _is_moved_set(case, name: str, rec: dict, given: list[str]) -> bool:
         if hit is None:
             return False
         chosen.append(hit)
-    if not _weak_identity(rec):
-        return True
-    moved = {**rec, "path": chosen[0],
-             "members": [{**m, "path": p} for m, p in zip(members, chosen)]}
+    if _weak_identity(rec) and not _same_image_rows(case, name, {
+            **rec, "path": chosen[0],
+            "members": [{**m, "path": p} for m, p in zip(members, chosen)]}):
+        return False
+    if len(chosen) > 1:
+        src.members = chosen
+    return True
+
+
+def _recorded_hashes(case, name: str) -> dict[str, str] | None:
+    """``path in the source -> SHA-256`` of every file registered from ``name``, or
+    None when there is none or one has not been hashed: nothing then says what the
+    bytes were."""
+    got = {r["orig_path"]: r["sha256"] for r in case.db.iter_files("source = ?", (name,))
+           if r["container_id"] is None}
+    return got if got and all(got.values()) else None
+
+
+def _same_image_rows(case, name: str, moved: dict) -> bool:
+    """True when every file of ``name`` is hashed and reads back the same from the
+    image ``moved`` names. For an image whose own identity is weak."""
+    if _recorded_hashes(case, name) is None:
+        return False
     try:
         return not _verify_row_hashes(case, name, moved, limit=1, skip_nested=True)
     finally:
         _drop_image(image_ref(moved))
 
 
+def _same_tar_bytes(case, name: str, tar_path: Path) -> bool:
+    """True when every member registered from ``name`` has, in this tar, the SHA-256
+    the case recorded. A tar keeps no checksum of a member, so two of them can agree on
+    every path, size and time and hold different bytes."""
+    want = _recorded_hashes(case, name)
+    if want is None:
+        return False
+    got: dict[str, str] = {}
+    with tarfile.open(tar_path, "r|*") as tf:
+        for member in tf:
+            member_name = _tar_name(member)
+            if not member.isreg() or member_name not in want:
+                continue
+            digest = hashlib.sha256()
+            fin = tf.extractfile(member)
+            for block in iter(lambda f=fin: f.read(1 << 20), b""):
+                digest.update(block)
+            got[member_name] = digest.hexdigest()   # a path held twice: the last, as ingested
+    return got == want
+
+
 def _is_moved(case, name: str, rec: dict, src, path: Path, fmt: str) -> bool:
     """True when ``src`` holds what the case registered as ``name``, checked as a
-    relink checks it (``relink_source``)."""
+    relink checks it (``relink_source``), and more strictly, as nobody has said this
+    is the same archive: a zip or a tar has to be the recorded size, and a tar, or an
+    image with no hash of its own, has to hold the recorded bytes of every file."""
     if _family(rec["format"]) != _family(fmt):
         return False
-    if fmt == FORMAT_ZIP:
-        with zipfile.ZipFile(path) as zf:
-            return not _verify_members(case, name, zf, limit=1, skip_nested=True)
+    if fmt in IMAGE_FORMATS:
+        if rec.get("members"):
+            return _is_moved_set(case, name, rec, src)
+        if len(_source_paths(src)) > 1:
+            return False
+        with _open_image_file(path) as img:
+            if _verify_image(case, name, rec, img, limit=1, skip_nested=True):
+                return False
+        return not _weak_identity(rec) or _same_image_rows(
+            case, name, {**rec, "path": str(path), "format": fmt})
     if fmt == FORMAT_LOGICAL:
         with _private_logical(path) as (img, lock):
             return not _verify_logical(case, name, img, lock, limit=1, skip_nested=True)
-    if fmt not in IMAGE_FORMATS:
-        return not _verify_tar_members(case, name, _tar_index(path), limit=1,
-                                       skip_nested=True)
-    given = [os.fspath(p) for p in (getattr(src, "members", None) or [])] or [str(path)]
-    if rec.get("members"):
-        return _is_moved_set(case, name, rec, given)
-    if len(given) > 1:
-        return False
-    with _open_image_file(path) as img:
-        if _verify_image(case, name, rec, img, limit=1, skip_nested=True):
-            return False
-    if not _weak_identity(rec):
-        return True
-    try:
-        return not _verify_row_hashes(case, name, {**rec, "path": str(path), "format": fmt},
-                                      limit=1, skip_nested=True)
-    finally:
-        _drop_image(str(path))
+    if rec["size"] and _source_stat(path)[0] != rec["size"]:
+        return False                # a later export holding all of this one, and more
+    if fmt == FORMAT_ZIP:
+        with zipfile.ZipFile(path) as zf:
+            return not _verify_members(case, name, zf, limit=1, skip_nested=True)
+    return (not _verify_tar_members(case, name, _tar_index(path), limit=1, skip_nested=True)
+            and _same_tar_bytes(case, name, path))
 
 
-def _is_registered_as(case, name: str, rec: dict, src, path: Path, fmt: str) -> bool:
-    """True when ``src`` is the archive the case registered as ``name``: the recorded
-    file (or another segment of its set), or, where that file is gone, one that holds
-    what the case registered from it. An archive that cannot be checked is not taken
-    as the same one: two sources lose nothing, one source for two archives does."""
+def _is_in_place(rec: dict, src, path: Path, fmt: str) -> bool:
+    """True when ``src`` is given the very files the case recorded this source from
+    (or another segment of the same disk). Several member images are one source only
+    with all the same disks; they are put in the recorded order."""
     old = Path(rec["path"])
+    if fmt == FORMAT_LOGICAL:
+        with _private_logical(path) as (img, _lock):
+            return _same_set_location(old, img)
+    if fmt not in IMAGE_FORMATS:
+        return os.path.samefile(old, path)
+    given = {disk_identity(p): p for p in _source_paths(src)}
+    recorded = [disk_identity(p) for p in _recorded_paths(rec)]
+    if set(given) != set(recorded):
+        return False
+    if len(recorded) > 1:
+        src.members = [given[i] for i in recorded]
+    return True
+
+
+def _is_registered_as(case, name: str, rec: dict, src, path: Path, fmt: str, *,
+                      moved: bool) -> bool:
+    """True when ``src`` is the archive the case registered as ``name``: with ``moved``
+    False, the recorded files themselves; with it True, where one of those is gone, an
+    archive that holds what the case registered from it. An archive that cannot be
+    checked is not taken as the same one: two sources lose nothing, one source for
+    two archives does."""
     try:
-        if old.exists():
-            if fmt == FORMAT_LOGICAL:
-                with _private_logical(path) as (img, _lock):
-                    return _same_set_location(old, img)
-            if fmt in IMAGE_FORMATS:
-                return disk_identity(old) == disk_identity(path)
-            return os.path.samefile(old, path)
-        return _is_moved(case, name, rec, src, path, fmt)
+        here = all(Path(p).exists() for p in _recorded_paths(rec))
+        if moved:
+            return not here and _is_moved(case, name, rec, src, path, fmt)
+        return here and _is_in_place(rec, src, path, fmt)
     except (ArchiveUnavailable, *_IMAGE_ERRORS, OSError, ValueError, zipfile.BadZipFile,
             tarfile.TarError, EOFError):
         return False
@@ -1320,12 +1387,17 @@ def claim_source_name(case, src) -> str:
     if fmt is None:
         return src.name             # ingest_archive refuses it and says why
     given, name, n = src.name, src.name, 2
+    held: dict[str, dict] = {}
     while (rec := source_record(case, name)) is not None:
-        if _is_registered_as(case, name, rec, src, path, fmt):
-            src.name = name
-            return name
+        held[name] = rec
         name = _numbered(given, path, n)
         n += 1
+    # where each was recorded, for every one of them, before any is taken as moved
+    for moved in (False, True):
+        for known, rec in held.items():
+            if _is_registered_as(case, known, rec, src, path, fmt, moved=moved):
+                src.name = known
+                return known
     _claim_slug(case, name, path, fmt)
     if name != given:
         case.db.audit_log(case.examiner, "source-renamed", json.dumps({
