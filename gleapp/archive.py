@@ -1333,18 +1333,34 @@ def _is_in_place(rec: dict, src, path: Path, fmt: str) -> bool:
     return True
 
 
+def _is_unchanged(rec: dict) -> bool:
+    """True when every file the case recorded a source from is still at its path with the
+    recorded size and modified time. A path alone does not say it is the same archive: a
+    second evidence drive can mount where the first one did. The time is compared
+    exactly, unlike ``source_status``: a difference here only means a closer look."""
+    for m in rec.get("members") or [rec]:
+        if not Path(m["path"]).exists():
+            return False
+        if _source_stat(m["path"]) != (m.get("size"), m.get("mtime")):
+            return False
+    return True
+
+
 def _is_registered_as(case, name: str, rec: dict, src, path: Path, fmt: str, *,
                       moved: bool) -> bool:
     """True when ``src`` is the archive the case registered as ``name``: with ``moved``
-    False, the recorded files themselves; with it True, where one of those is gone, an
-    archive that holds what the case registered from it. An archive that cannot be
-    checked is not taken as the same one: two sources lose nothing, one source for
-    two archives does."""
+    False, the recorded files themselves; with it True, where one of those is gone or is
+    no longer as the case recorded it, an archive that holds what the case registered
+    from it. An archive that cannot be checked is not taken as the same one: two sources
+    lose nothing, one source for two archives does."""
     try:
-        here = all(Path(p).exists() for p in _recorded_paths(rec))
+        unchanged = _is_unchanged(rec)
         if moved:
-            return not here and _is_moved(case, name, rec, src, path, fmt)
-        return here and _is_in_place(rec, src, path, fmt)
+            return not unchanged and _is_moved(case, name, rec, src, path, fmt)
+        if not unchanged:           # a handle kept on what was there reads the old archive
+            _drop_zip(rec["path"])
+            _drop_image(image_ref(rec))
+        return unchanged and _is_in_place(rec, src, path, fmt)
     except (ArchiveUnavailable, *_IMAGE_ERRORS, OSError, ValueError, zipfile.BadZipFile,
             tarfile.TarError, EOFError):
         return False
@@ -1405,7 +1421,7 @@ def claim_source_name(case, src) -> str:
         for other, rec in source_records(case).items():
             if len(rec.get("members") or []) > 1:
                 held.setdefault(other, rec)
-    # where each was recorded, for every one of them, before any is taken as moved
+    # where each was recorded, unchanged, for every one of them, before any is taken as moved
     for moved in (False, True):
         for known, rec in held.items():
             if _is_registered_as(case, known, rec, src, path, fmt, moved=moved):

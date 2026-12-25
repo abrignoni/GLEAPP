@@ -10,8 +10,10 @@ given again, or moved, keeps its name.
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import io
+import os
 import shutil
 import tarfile
 import zipfile
@@ -571,6 +573,177 @@ def test_a_set_given_with_another_disk_first_is_the_same_source(tmp_path, moved)
         # only some of its disks, or a name the examiner gave, is still another source
         assert ingest(case, turned[:3]) == "disk-2.img"
         assert ingest(case, turned, name="Server") == "Server"
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+def _raw(folder: Path, n: int, name: str = "Export.img") -> Path:
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    from fatwriter import build_fat32        # pylint: disable=import-error,import-outside-toplevel
+    folder.mkdir(parents=True, exist_ok=True)
+    p = folder / name
+    p.write_bytes(build_fat32([("IMG_0001", "JPG", PICS[n], (2023, 6, 1, 12, 30, 0)),
+                               (f"OWN_{n}", "JPG", OWN[n], (2023, 6, 1, 12, 30, 0))]))
+    return p
+
+
+def _touch(p: Path, seconds: int = 3600) -> None:
+    st = p.stat()
+    os.utime(p, (st.st_atime + seconds, st.st_mtime + seconds))
+
+
+def _release() -> None:
+    """Let go of every handle, so that Windows lets the folder be renamed. A staged image
+    ingest leaves its reader to the garbage collector."""
+    archive.close_zips()
+    gc.collect()
+
+
+def _by_source(case) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for r in case.db.iter_files():
+        out.setdefault(r["source"], []).append(r["sha256"] or r["orig_path"])
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def _pictures(n: int) -> list[str]:
+    return sorted(_sha(v) for v in _members(n).values())
+
+
+KINDS = pytest.mark.parametrize("make", [_zip, _tar, _raw], ids=["zip", "tar", "raw"])
+MODES = pytest.mark.parametrize("stage", [False, True], ids=["reference", "staged"])
+
+
+@MODES
+@KINDS
+def test_a_different_archive_at_the_same_path_is_its_own_source(tmp_path, make, stage):
+    """A second evidence drive that mounts where the first one did."""
+    mnt = tmp_path / "mnt"
+    first = make(mnt, 1).name
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        assert _ingest(case, mnt / first, stage) == first
+        process(case, workers=1, keyframes=1, screen=False)
+        _release()
+        mnt.rename(tmp_path / "drive 1")
+        make(mnt, 2)
+        second = _ingest(case, mnt / first, stage)
+        assert second == f"Export (2){Path(first).suffix}"
+        process(case, workers=1, keyframes=1, screen=False)
+        assert _by_source(case) == {first: _pictures(1), second: _pictures(2)}
+        if stage:
+            for r in case.db.iter_files():
+                assert _sha(Path(r["path"]).read_bytes()) == r["sha256"]
+
+        # the first drive is back where it was: each is still known by its own name
+        _release()
+        mnt.rename(tmp_path / "drive 2")
+        (tmp_path / "drive 1").rename(mnt)
+        assert _ingest(case, mnt / first, stage) == first
+        _release()
+        assert _ingest(case, tmp_path / "drive 2" / first, stage) == second
+        assert _by_source(case) == {first: _pictures(1), second: _pictures(2)}
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+@MODES
+@KINDS
+def test_an_archive_with_only_a_new_modified_time_keeps_its_name(tmp_path, make, stage):
+    p = make(tmp_path / "mnt", 1)
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, p, stage)
+        process(case, workers=1, keyframes=1, screen=False)
+        archive.close_zips()
+        _touch(p)
+        assert archive.source_status(case)[0]["status"] == "changed"
+        assert _ingest(case, p, stage) == p.name
+        assert [s["status"] for s in archive.source_status(case)] == ["ok"]
+        assert _by_source(case) == {p.name: _pictures(1)}
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+def test_an_archive_moved_while_another_took_its_place_is_known_again(tmp_path):
+    mnt = tmp_path / "mnt"
+    _zip(mnt, 1)
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, mnt / "Export.zip")
+        archive.close_zips()
+        mnt.rename(tmp_path / "drive 1")
+        _zip(mnt, 2)
+        assert _ingest(case, tmp_path / "drive 1" / "Export.zip") == "Export.zip"
+        assert _ingest(case, mnt / "Export.zip") == "Export (2).zip"
+        assert case.db.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 4
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+def test_the_new_archive_is_not_read_through_a_handle_kept_on_the_old_one(tmp_path):
+    """The app keeps an archive open between reads, and a drive can change under it."""
+    mnt = tmp_path / "mnt"
+    p = _zip(mnt, 1)
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, p)
+        process(case, workers=1, keyframes=1, screen=False)
+        archive.close_zips()
+        mnt.rename(tmp_path / "drive 1")
+        _zip(mnt, 2)
+        key = archive.source_record(case, "Export.zip")["path"]
+        # pylint: disable-next=protected-access,consider-using-with
+        archive._ZIPS[key] = zipfile.ZipFile(tmp_path / "drive 1" / "Export.zip")
+        assert _ingest(case, p) == "Export (2).zip"
+        process(case, workers=1, keyframes=1, screen=False)
+        assert _by_source(case)["Export (2).zip"] == _pictures(2)
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+def test_a_set_at_the_same_paths_is_checked_disk_by_disk(tmp_path):
+    import gzip
+    from gleapp.case import image_set_source
+    raid = Path(__file__).parent / "fixtures" / "raid"
+    mnt = tmp_path / "mnt"
+    files = [mnt / f"disk-{i}.img" for i in range(4)]
+
+    def write(stem: str) -> None:
+        mnt.mkdir()
+        for i, f in enumerate(files):
+            f.write_bytes(gzip.decompress((raid / f"{stem}-{i}.img.gz").read_bytes()))
+
+    def ingest(case) -> str:
+        src = image_set_source(files)
+        src.include_other = True
+        ingest_sources(case, [src])
+        archive.close_zips()
+        return src.name
+
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        write("md-r5-ls")
+        assert ingest(case) == "disk-0.img"
+        process(case, workers=1, keyframes=1, screen=False)
+        archive.close_zips()
+        rows = _by_source(case)
+        _touch(files[2])
+        assert ingest(case) == "disk-0.img"
+        assert _by_source(case) == rows
+        mnt.rename(tmp_path / "drive 1")
+        write("md-r5ls-090")
+        # only the third disk's time says so: the first is as the case recorded it
+        m = archive.source_record(case, "disk-0.img")["members"][0]
+        os.utime(files[0], (m["mtime"], m["mtime"]))
+        assert ingest(case) == "disk-0 (2).img"
+        assert _by_source(case)["disk-0.img"] == rows["disk-0.img"]
     finally:
         archive.close_zips()
         case.close()
