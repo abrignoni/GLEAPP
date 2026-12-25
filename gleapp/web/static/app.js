@@ -3741,6 +3741,7 @@ const ACTION_LABELS = {
   import_vic: "Project VIC imported", export_vic: "Project VIC exported",
   "carve-source": "Carved for deleted media", "stage-source": "Copied into case",
   "unstage-source": "Copies dropped", "relink-source": "Source relinked",
+  "source-renamed": "Source numbered (name already used)",
   "relink-folder": "Reattached to source",
   "recover-deleted": "Recovered deleted records", "expand-archives": "Archives expanded",
   basemap: "Basemap set", snapshot: "Snapshot", restore_snapshot: "Snapshot restored",

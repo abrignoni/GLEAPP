@@ -122,6 +122,7 @@ def ingest_sources(case: Case, sources: list[Source], *, progress=None,
                 progress(n)
             continue
         if src.kind == "archive":
+            archive.claim_source_name(case, src)
             n = archive.ingest_archive(case, src, count=n, progress=progress)
             continue
         for d in scan(
