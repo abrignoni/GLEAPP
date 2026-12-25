@@ -211,15 +211,13 @@ jobs:
           python packaging/build.py installer
           ls -l dist/GLEAPP-*.dmg
 
+      # The disk image holds the whole .app, so macOS uploads only that. The folder build and
+      # the bare .app beside it were the same program twice more, 1.6 GB in all.
       - name: Upload the build
         uses: actions/upload-artifact@v4
         with:
           name: gleapp-${{ matrix.os }}-test
-          path: |
-            dist/GLEAPP/
-            dist/GLEAPP.exe
-            dist/GLEAPP.app/
-            dist/GLEAPP-*.dmg
+          path: ${{ runner.os == 'macOS' && 'dist/GLEAPP-*.dmg' || runner.os == 'Windows' && 'dist/GLEAPP.exe' || 'dist/GLEAPP/' }}
           if-no-files-found: error
 
       # The .deb and the .rpm are made in their own job from this folder build, as in
