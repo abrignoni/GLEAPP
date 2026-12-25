@@ -79,6 +79,8 @@ class Source:
                                   # (the same size, first and last bytes); both read
     discovery: dict | None = None # a search for the other member images and what the
                                   # examiner did with it (archive.discovery_record)
+    maybe_moved: str = ""         # archive: the source this one may be a moved copy of,
+                                  # when nothing recorded can tell (archive.claim_source_name)
 
     @property
     def max_bytes(self) -> int | None:

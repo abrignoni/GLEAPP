@@ -455,6 +455,11 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             _p(line)
         for line in _padded_lines(case, s):
             _p(f"warning: {line}")
+        if s.maybe_moved:
+            _p(f"warning: {s.name} was added as a new source. {s.maybe_moved} is not where or as the "
+               f"case recorded it, and this file is the same size. If it is the same one, "
+               f"its files are now in the case twice. Relink {s.maybe_moved} instead of adding it "
+               f"again.")
     _p(f"Registered {n} files.")
     if not args.no_process:
         _run_process(case, args)

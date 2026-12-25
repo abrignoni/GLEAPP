@@ -5346,6 +5346,9 @@ function showSourceStatus(list) {
     const note = s.mode === "reference"
       ? "Full-size viewing and export need it; thumbnails, hashes and categories still work."
       : "The case holds its own copies, so nothing is lost.";
+    const again = s.relink_if_moved
+      ? " If it was moved, use Relink. Adding it again makes a second source and lists its files twice."
+      : "";
     if (s.status === "locked") {
       const what = s.locked_by === "BitLocker"
         ? "holds BitLocker volumes, and nothing that opens them has been given this session"
@@ -5369,9 +5372,9 @@ function showSourceStatus(list) {
       return `<div style="margin:2px 0"><b>${esc(s.name)}</b> is read from ${s.members.length}`
         + ` member image${s.members.length === 1 ? "" : "s"}, and ${bad.length} of them ${bad.length === 1 ? "is" : "are"} not as the`
         + ` case recorded: ` + bad.map(m => `<code>${esc(m.path)}</code> (${esc(m.status)})`).join(", ")
-        + `. ${note} <button data-relink="${esc(s.name)}" data-set="1" style="margin-left:8px">Relink…</button></div>`;
+        + `. ${note}${again} <button data-relink="${esc(s.name)}" data-set="1" style="margin-left:8px">Relink…</button></div>`;
     }
-    return `<div style="margin:2px 0"><b>${esc(s.name)}</b> ${what} <code>${esc(s.path)}</code>. ${note}
+    return `<div style="margin:2px 0"><b>${esc(s.name)}</b> ${what} <code>${esc(s.path)}</code>. ${note}${again}
       <button data-relink="${esc(s.name)}" style="margin-left:8px">Relink…</button></div>`;
   }).join("");
   el.querySelectorAll("[data-unlock]").forEach(b => b.onclick = async () => {

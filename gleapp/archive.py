@@ -1323,6 +1323,8 @@ def _is_registered_as(case, name: str, rec: dict, src, path: Path, fmt: str, *,
     lose nothing, one source for two archives does."""
     try:
         unchanged = _is_unchanged(rec)
+        if moved and rec.get("started"):
+            return False            # nothing was recorded that could tell it apart
         if moved:
             return not unchanged and _is_moved(case, name, rec, src, path, fmt)
         if not unchanged:           # a handle kept on what was there reads the old archive
@@ -1355,6 +1357,9 @@ def _claim_slug(case, name: str, path: Path, fmt: str) -> None:
     # compared without case, as Windows and macOS compare folder names
     taken = {_stage_slug(case, other, Path(rec["path"]), rec["format"]).lower()
              for other, rec in source_records(case).items() if other != name}
+    # and those of a source whose first ingest did not finish, which has no record yet
+    taken |= {r["value"].lower() for r in case.db.conn.execute(
+        "SELECT value FROM meta WHERE key LIKE 'archive:%:slug'")}
     if any(not case.db.get_meta(f"{_meta_key(other)}:slug") for other in source_records(case)):
         # relinked to another file name and read again before folders were recorded, one
         # source can have copies in two
@@ -1368,6 +1373,54 @@ def _claim_slug(case, name: str, path: Path, fmt: str) -> None:
     case.db.set_meta(key, slug)
 
 
+def _record_start(case, src, path: Path, fmt: str) -> None:
+    """Keep which files a new source is read from before its first row is written. The
+    source's own record is written when its ingest ends, so one that was stopped left
+    rows and nothing to say what they came from."""
+    files = []
+    for p in _source_paths(src):
+        size, mtime = _source_stat(p)
+        files.append({"path": p, "size": size, "mtime": mtime})
+    rec = {**files[0], "path": str(path), "format": fmt}
+    if len(files) > 1:
+        rec["members"] = files
+    case.db.set_meta(f"{_meta_key(src.name)}:started", json.dumps(rec))
+
+
+def _started_record(case, name: str) -> dict | None:
+    """What ``_record_start`` kept for a source that has rows and no record of its own,
+    because its first ingest did not finish. None for any other name, and for a case
+    whose ingest was stopped before this was kept."""
+    try:
+        rec = json.loads(case.db.get_meta(f"{_meta_key(name)}:started") or "null")
+    except ValueError:
+        return None
+    if not isinstance(rec, dict) or case.db.conn.execute(
+            "SELECT 1 FROM files WHERE source = ? LIMIT 1", (name,)).fetchone() is None:
+        return None
+    return {**rec, "name": name, "started": True}
+
+
+def needs_relink_if_moved(case, name: str, rec: dict) -> bool:
+    """True when nothing the case recorded can show that a moved copy of this source is
+    the same one (``_is_moved``), so adding it again makes a second source: a raw image,
+    an acquisition with no hash of its own, and a zip or tar of a case made before its
+    ``identity`` was kept."""
+    if rec["format"] in IMAGE_FORMATS:
+        return _weak_identity(rec)
+    return rec["format"] != FORMAT_LOGICAL and not case.db.get_meta(
+        f"{_meta_key(name)}:identity")
+
+
+def _maybe_moved(case, held: dict, path: Path) -> str:
+    """The name of the source ``path`` may be a moved copy of, when that cannot be told:
+    one no longer as the case recorded it, of the same size. Empty when there is none."""
+    size = _source_stat(path)[0]
+    return next((name for name, rec in held.items()
+                 if not rec.get("started") and rec["size"] == size
+                 and needs_relink_if_moved(case, name, rec) and not _is_unchanged(rec)), "")
+
+
 def claim_source_name(case, src) -> str:
     """Give an archive source a name no other source of the case holds (issue 365).
 
@@ -1378,15 +1431,17 @@ def claim_source_name(case, src) -> str:
     different archive is named ``Export (2).zip``. Several member images are named
     after the first one given, so with that name they are looked for among every set of
     the case: the same disks picked in another order are the same source. A new source
-    also gets a staging folder of its own (``_claim_slug``). Returns the name, also set
-    on ``src``."""
+    also gets a staging folder of its own (``_claim_slug``). A source whose first ingest
+    was stopped holds its name too, and only the files it was reading resume it. Returns
+    the name, also set on ``src``; ``src.maybe_moved`` names the source this one may be
+    a moved copy of (``_maybe_moved``)."""
     path = Path(src.path).resolve()
     fmt = archive_format(path)
     if fmt is None:
         return src.name             # ingest_archive refuses it and says why
     given, name, n = src.name, src.name, 2
     held: dict[str, dict] = {}
-    while (rec := source_record(case, name)) is not None:
+    while (rec := source_record(case, name) or _started_record(case, name)) is not None:
         held[name] = rec
         name = _numbered(given, path, n)
         n += 1
@@ -1401,12 +1456,14 @@ def claim_source_name(case, src) -> str:
                 src.name = known
                 return known
     _claim_slug(case, name, path, fmt)
+    src.maybe_moved = _maybe_moved(case, held, path)
     if name != given:
         case.db.audit_log(case.examiner, "source-renamed", json.dumps({
             # names only: the folders are the examiner's own disk
             "given": given, "name": name,
             "reason": "another source of the case already has this name"}))
     src.name = name
+    _record_start(case, src, path, fmt)
     return name
 
 
@@ -1600,7 +1657,9 @@ def source_status(case) -> list[dict]:
                     else "", "files": sum(by_origin.values()),
                     "walked": by_origin.get("walk", 0),
                     "carved": by_origin.get("carve", 0),
-                    "recovered": by_origin.get("deleted", 0)})
+                    "recovered": by_origin.get("deleted", 0),
+                    # adding it again from another place would not be recognized
+                    "relink_if_moved": needs_relink_if_moved(case, name, rec)})
         if members is not None:
             out[-1]["members"] = members
     return out
