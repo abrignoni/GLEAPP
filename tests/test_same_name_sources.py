@@ -462,3 +462,115 @@ def test_an_image_set_is_the_same_source_only_with_all_the_same_disks(tmp_path):
     finally:
         archive.close_zips()
         case.close()
+
+
+def _tar_of(folder: Path, members: dict[str, bytes], mode: str = "w") -> Path:
+    folder.mkdir()
+    p = folder / ("Export.tar" if mode == "w" else "Export.tar.gz")
+    with tarfile.open(p, mode) as tf:
+        for k, v in members.items():
+            info = tarfile.TarInfo(k)
+            info.size, info.mtime = len(v), 1_700_000_000
+            tf.addfile(info, io.BytesIO(v))
+    return p
+
+
+@pytest.mark.parametrize("extra", ["DCIM/100APPLE/EXTRA.JPG", "notes.txt"])
+def test_a_tar_with_one_more_member_in_its_padding_is_its_own_source(tmp_path, extra):
+    """A tar is padded to 10,240 bytes, so one more small member, media or not, can
+    leave its size as it was."""
+    one = _tar_of(tmp_path / "1", _members(1))
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, one)
+        process(case, workers=1, keyframes=1, screen=False)
+        archive.close_zips()
+        size = one.stat().st_size
+        (tmp_path / "1").rename(tmp_path / "unplugged")
+        two = _tar_of(tmp_path / "2", {**_members(1), extra: OWN[2]})
+        assert two.stat().st_size == size
+        assert _ingest(case, two) == "Export (2).tar"
+        assert Path(archive.source_record(case, "Export.tar")["path"]) == one.resolve()
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+def test_a_tar_relinked_to_a_repacked_one_is_known_again_when_that_one_moves(tmp_path):
+    one = _tar_of(tmp_path / "1", _members(1))
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, one)
+        process(case, workers=1, keyframes=1, screen=False)
+        archive.close_zips()
+        (tmp_path / "1").rename(tmp_path / "unplugged")
+        repacked = _tar_of(tmp_path / "2", {"notes.txt": b"x" * 20_000, **_members(1)})
+        archive.relink_source(case, "Export.tar", repacked)
+        archive.close_zips()
+        (tmp_path / "2").rename(tmp_path / "3")
+        assert _ingest(case, tmp_path / "3" / "Export.tar") == "Export.tar"
+        assert case.db.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 2
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+def test_a_moved_compressed_tar_keeps_its_name(tmp_path):
+    one = _tar_of(tmp_path / "1", _members(1), "w:gz")
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, one)
+        process(case, workers=1, keyframes=1, screen=False)
+        (tmp_path / "1").rename(tmp_path / "moved")
+        assert _ingest(case, tmp_path / "moved" / "Export.tar.gz") == "Export.tar.gz"
+        assert case.db.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 2
+    finally:
+        archive.close_zips()
+        case.close()
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["in place", "moved"])
+def test_a_set_given_with_another_disk_first_is_the_same_source(tmp_path, moved):
+    """A set takes its name from the first disk picked."""
+    import gzip
+    from gleapp.case import image_set_source
+    raid = Path(__file__).parent / "fixtures" / "raid"
+    folder = tmp_path / "a"
+    folder.mkdir()
+    names = [f"disk-{i}.img" for i in range(4)]
+    for i, name in enumerate(names):
+        (folder / name).write_bytes(gzip.decompress(
+            (raid / f"md-r5-ls-{i}.img.gz").read_bytes()))
+
+    def ingest(case, paths, name=None) -> str:
+        src = image_set_source(paths, name=name)
+        src.include_other = True
+        ingest_sources(case, [src])
+        archive.close_zips()
+        return src.name
+
+    def rows(case):
+        return [(r["id"], r["path"], r["volume_base"], r["sha256"])
+                for r in case.db.iter_files("source = ?", ("disk-0.img",))]
+
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        assert ingest(case, [folder / n for n in names]) == "disk-0.img"
+        process(case, workers=1, keyframes=1, screen=False)
+        archive.close_zips()
+        before = rows(case)
+        if moved:
+            folder = folder.rename(tmp_path / "moved")
+        turned = [folder / n for n in names[2:] + names[:2]]
+        assert ingest(case, turned) == "disk-0.img"
+        assert rows(case) == before
+        assert case.db.conn.execute(
+            "SELECT COUNT(*) FROM files").fetchone()[0] == len(before)
+        members = archive.source_record(case, "disk-0.img")["members"]
+        assert [Path(m["path"]).name for m in members] == names
+        # only some of its disks, or a name the examiner gave, is still another source
+        assert ingest(case, turned[:3]) == "disk-2.img"
+        assert ingest(case, turned, name="Server") == "Server"
+    finally:
+        archive.close_zips()
+        case.close()
