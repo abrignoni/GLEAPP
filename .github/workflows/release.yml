@@ -45,8 +45,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            platform: windows
           - os: macos-latest
             platform: macos
           # Intel Macs. macos-latest is Apple silicon, so without this leg an Intel Mac
@@ -55,18 +53,14 @@ jobs:
           # at which point this leg has to go and Intel users need Rosetta or a local build.
           - os: macos-15-intel
             platform: macos
-          # Named, not ubuntu-latest: a Linux build is only sure to start where glibc is at
-          # least the version of the image that made it. The footer and the README promise Ubuntu 24.04's 2.39, and ubuntu-latest
-          # had moved to 26.04 by the v2026.5.6 release.
-          - os: ubuntu-24.04
-            platform: linux
+    name: build (${{ matrix.os }}, ${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     # Room for Apple's notarisation to answer.
     timeout-minutes: 90
     # A step's `if` cannot read `secrets`, so whether macOS can be signed is decided here.
     env:
       MACOS_SIGN: ${{ secrets.MACOS_CERT_P12 != '' && 'yes' || '' }}
-    steps:
+    steps: &build_steps
       # A tag must not ship an unsigned Windows build: the release notes say it is signed.
       - name: Windows, refuse an unsigned release
         if: runner.os == 'Windows' && github.ref_type == 'tag' && vars.AZURE_SIGNING_ACCOUNT == ''
@@ -327,13 +321,42 @@ jobs:
           path: assets/*
           if-no-files-found: error
 
+  # The Linux and Windows builds are jobs of their own, with the same steps, so the native
+  # packages and the signing need not wait for the slower macOS builds.
+  build-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Named, not ubuntu-latest: a Linux build is only sure to start where glibc is at
+          # least the version of the image that made it. The footer and the README promise Ubuntu 24.04's 2.39, and ubuntu-latest
+          # had moved to 26.04 by the v2026.5.6 release.
+          - os: ubuntu-24.04
+            platform: linux
+    name: build (${{ matrix.os }}, ${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps: *build_steps
+
+  build-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+    name: build (${{ matrix.os }}, ${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps: *build_steps
+
   # A job of its own, which checks out no code and runs nothing that was built: it holds
   # the sign-in, which Azure gives only to this repository's `signing` environment, and the
   # environment admits only main and v* tags. The actions are pinned to commits, since a tag
   # can be moved to other code.
   sign-windows:
     name: sign Windows
-    needs: build
+    needs: build-windows
     if: vars.AZURE_SIGNING_ACCOUNT != ''
     runs-on: windows-latest
     environment: signing
@@ -445,7 +468,7 @@ jobs:
   # container) before they become assets. A failure here leaves them out of the release; it
   # does not stop it.
   linux-packages:
-    needs: build
+    needs: build-linux
     name: linux packages
     # The image of the Linux build: the packages require the glibc of the machine that
     # makes them, so this name and the build's must stay the same.
@@ -505,12 +528,13 @@ jobs:
           path: assets/*
           if-no-files-found: error
 
-  # Waits for the native packages but needs only the build and the signed Windows files:
+  # Waits for the native packages but needs only the builds and the signed Windows files:
   # without the packages the release is still made, and says so.
   release:
-    needs: [build, check-windows, linux-packages]
+    needs: [build, build-linux, build-windows, check-windows, linux-packages]
     if: >-
       !cancelled() && github.ref_type == 'tag' && needs.build.result == 'success' &&
+      needs.build-linux.result == 'success' && needs.build-windows.result == 'success' &&
       needs.check-windows.result == 'success'
     runs-on: ubuntu-latest
     permissions:

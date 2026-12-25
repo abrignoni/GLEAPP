@@ -45,10 +45,9 @@ jobs:
         # macos-15-intel is the Intel Mac leg. macos-latest is Apple silicon, and
         # release.yml ships both, so both are built here; macos-13 was retired on
         # 2025-12-04 and GitHub drops x86_64 macOS when macos-15-intel retires in 2027.
-        # Linux is the image release.yml names, which sets the glibc the build needs.
-        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-24.04]
+        os: [windows-latest, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    steps:
+    steps: &build_steps
       - name: Checkout code
         uses: actions/checkout@v4
 
@@ -239,11 +238,23 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  # The Linux build is a job of its own, with the same steps, so the native packages wait
+  # for it alone and not for the slower Windows and macOS builds.
+  build-linux:
+    name: build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The image release.yml names, which sets the glibc the build needs.
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps: *build_steps
+
   # The steps release.yml's linux-packages job runs: build both packages from the folder
   # build above, install each where its users would (the .deb on Ubuntu 24.04, the .rpm in a
   # Fedora container), run it, and remove it.
   linux-packages:
-    needs: build
+    needs: build-linux
     name: linux packages
     # The image of the Linux build: the packages require the glibc of the machine that
     # makes them, so this name and the build's must stay the same.

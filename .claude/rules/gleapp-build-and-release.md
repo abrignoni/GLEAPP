@@ -116,14 +116,16 @@ Provides by default. In #334 the stripped `.rpm` installed about 81 MB smaller t
 `.deb`. The spec turns all of that off, and `packaging/check_linux_packages.sh` compares each
 installed tree with `dist/GLEAPP` and fails a `.rpm` that lists any `.so` under Provides.
 
-In both workflows the packages are their own `linux-packages` job, fed the folder build as a
-tar (an artifact zip drops the executable bit and the symlinks); in `release.yml` that tar is
+In both workflows the Linux build is the `build-linux` job, sharing its steps with `build`
+through a YAML anchor, so `linux-packages` waits for it alone. `release.yml` does the same with
+`build-windows` for `sign-windows`. The packages are their own `linux-packages` job, fed the
+folder build as a tar (an artifact zip drops the executable bit and the symlinks); in `release.yml` that tar is
 the release's own `.tar.gz`. The check script installs the `.deb` on the runner with apt and
 the `.rpm` with dnf in a Fedora 45 container pinned by digest, runs `--version` and
 `--selfcheck`, and removes both. The dnf install gets three tries of at most six minutes each, gives up on a download
 slower than 64 KiB/s for a minute, and names packages, never paths, so dnf does not fetch
 Fedora's large file lists: on 19 December 2026 a slow mirror held three x64 runs in dnf
 until the job's 30-minute limit, where a normal install takes about a minute. In `release.yml` the release job needs `linux-packages` but
-runs when only `build` succeeded and the run was not cancelled, with a warning, so a packaging failure leaves the two files out and never
+runs when only the builds and `check-windows` succeeded and the run was not cancelled, with a warning, so a packaging failure leaves the two files out and never
 stops a release. `build_deb()` and `build_rpm()` write to a `.partial` file and swap it in once
 complete, so a failed rebuild leaves the previous package.
