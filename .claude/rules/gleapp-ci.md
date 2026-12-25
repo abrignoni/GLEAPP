@@ -9,6 +9,15 @@ GitHub then blocks the pull request permanently rather than passing it; measured
 that touched only a workflow file. Path filtering and required status are incompatible,
 so filters live only on the advisory jobs.
 
+## The suite runs in four processes
+
+The required jobs run `pytest -n 4 --dist loadfile` (pytest-xdist, in the `dev` extra). The
+GitHub runners have four cores. `loadfile` gives each test file to one process, so a file's
+tests keep their order and share their module fixtures, but two files now run at the same
+time: a test must not use a fixed port or a fixed path outside `tmp_path`. The count is
+written out because what `-n auto` counts, physical or logical cores, depends on the Python
+version and on whether psutil is installed.
+
 ## The lint job is advisory and has two carve-outs on purpose
 
 `python_lint` runs pylint on the Python files a pull request touches and fails only on
@@ -76,7 +85,7 @@ switch for it. Push branches to this repository instead; collaborators have writ
 
 ## Reproduce locally
 
-    python -m pytest tests -q
+    python -m pytest tests -q -n 4 --dist loadfile
     PYTHONPATH=. python tools/lint_changed.py --base-ref origin/main <changed .py files>
     python tools/ci_import_smoke.py
     bash tools/check_line_endings.sh
