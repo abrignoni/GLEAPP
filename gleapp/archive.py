@@ -1194,9 +1194,23 @@ def _default_slug(path: Path, fmt: str | None) -> str:
 
 def _stage_slug(case, name: str, path: Path, fmt: str | None) -> str:
     """The folder under ``staged/`` a source's copies go in: the one recorded for it
-    (``claim_source_name``), otherwise the one its file name gives, which is where a
-    case made before it was recorded has them."""
-    return case.db.get_meta(f"{_meta_key(name)}:slug") or _default_slug(path, fmt)
+    (``claim_source_name``), otherwise, in a case made before it was recorded, the one
+    its first row is in, which a relink to another file name does not change, or the one
+    its file name gives."""
+    slug = case.db.get_meta(f"{_meta_key(name)}:slug")
+    if slug:
+        return slug
+    row = case.db.conn.execute(
+        "SELECT path FROM files WHERE source = ? AND container_id IS NULL "
+        "ORDER BY id LIMIT 1", (name,)).fetchone()
+    return (_row_folder(row["path"]) if row else "") or _default_slug(path, fmt)
+
+
+def _row_folder(path: str) -> str:
+    """The source's folder in the path of a row, ``.../<folder>/<2 hex>/<name>``
+    (``_staged_path``), whichever system wrote it."""
+    parts = path.replace("\\", "/").split("/")
+    return parts[-3] if len(parts) > 3 else ""
 
 
 def _source_paths(src) -> list[str]:
@@ -1258,33 +1272,13 @@ def _same_image_rows(case, name: str, moved: dict) -> bool:
         _drop_image(image_ref(moved))
 
 
-def _same_tar_bytes(case, name: str, tar_path: Path) -> bool:
-    """True when every member registered from ``name`` has, in this tar, the SHA-256
-    the case recorded. A tar keeps no checksum of a member, so two of them can agree on
-    every path, size and time and hold different bytes."""
-    want = _recorded_hashes(case, name)
-    if want is None:
-        return False
-    got: dict[str, str] = {}
-    with tarfile.open(tar_path, "r|*") as tf:
-        for member in tf:
-            member_name = _tar_name(member)
-            if not member.isreg() or member_name not in want:
-                continue
-            digest = hashlib.sha256()
-            fin = tf.extractfile(member)
-            for block in iter(lambda f=fin: f.read(1 << 20), b""):
-                digest.update(block)
-            got[member_name] = digest.hexdigest()   # a path held twice: the last, as ingested
-    return got == want
-
-
 def _is_moved(case, name: str, rec: dict, src, path: Path, fmt: str) -> bool:
     """True when ``src`` holds what the case registered as ``name``, checked as a
     relink checks it (``relink_source``), and more strictly, as nobody has said this
-    is the same archive: a zip or a tar has to be the recorded size, a tar has to list
-    the same members, and a tar, or an image with no hash of its own, has to hold the
-    recorded bytes of every file."""
+    is the same archive: a zip has to list the same members, registered or not, a tar has
+    to be the same bytes throughout, and an image with no hash of its own has to hold the
+    recorded bytes of every file. A zip or a tar of a case made before its ``identity``
+    was kept has nothing to compare, and is not assumed the same."""
     if fmt in IMAGE_FORMATS and rec.get("members"):
         return _is_moved_set(case, name, rec, src)      # each disk's own format is compared
     if _family(rec["format"]) != _family(fmt):
@@ -1302,16 +1296,14 @@ def _is_moved(case, name: str, rec: dict, src, path: Path, fmt: str) -> bool:
             return not _verify_logical(case, name, img, lock, limit=1, skip_nested=True)
     if rec["size"] and _source_stat(path)[0] != rec["size"]:
         return False                # a later export holding all of this one, and more
+    known = case.db.get_meta(f"{_meta_key(name)}:identity")
+    if not known:
+        return False
     if fmt == FORMAT_ZIP:
         with zipfile.ZipFile(path) as zf:
-            return not _verify_members(case, name, zf, limit=1, skip_nested=True)
-    # A tar is padded, so one with a member more can be the same size. A case made
-    # before the inventory was kept has nothing to compare, and is not assumed the same.
-    entries: list[str] = []
-    index = _tar_index(path, entries)
-    return (case.db.get_meta(f"{_meta_key(name)}:inventory") == _inventory_digest(entries)
-            and not _verify_tar_members(case, name, index, limit=1, skip_nested=True)
-            and _same_tar_bytes(case, name, path))
+            return _zip_identity(zf) == known
+    with open(path, "rb") as fh:
+        return _HashedFile(fh).finish() == known
 
 
 def _is_in_place(rec: dict, src, path: Path, fmt: str) -> bool:
@@ -1387,6 +1379,11 @@ def _claim_slug(case, name: str, path: Path, fmt: str) -> None:
     # compared without case, as Windows and macOS compare folder names
     taken = {_stage_slug(case, other, Path(rec["path"]), rec["format"]).lower()
              for other, rec in source_records(case).items() if other != name}
+    if any(not case.db.get_meta(f"{_meta_key(other)}:slug") for other in source_records(case)):
+        # relinked to another file name and read again before folders were recorded, one
+        # source can have copies in two
+        taken |= {_row_folder(r["path"]).lower() for r in case.db.conn.execute(
+            "SELECT path FROM files WHERE container_id IS NULL")}
     base = slug = _default_slug(path, fmt)
     n = 2
     while slug.lower() in taken:
@@ -3454,6 +3451,7 @@ def _ingest_zip(case, src, zip_path: Path, *, count: int, progress) -> int:
         # file are known before anything is copied or registered.
         alts, drop, tally.views_differ = storage_views.plan(
             (i.filename, i.file_size, i.CRC) for i in infos)
+        identity = _zip_identity(zf)
         zoneless, readings, times_not_read = _export_times(zf, root)
         n = count
         for info in infos:
@@ -3531,6 +3529,8 @@ def _ingest_zip(case, src, zip_path: Path, *, count: int, progress) -> int:
                 case.db.commit()
                 if progress:
                     progress(n)
+    if not _only_documents(src):
+        case.db.set_meta(f"{_meta_key(src.name)}:identity", identity)
     _finish(case, src, zip_path, fmt=FORMAT_ZIP, root=root, stage=stage, reason="",
             tally=tally, timestamps=(
                 f"extended field on {tally.ts_extended} of {tally.registered} registered "
@@ -5054,11 +5054,10 @@ def _ingest_tar(case, src, tar_path: Path, fmt: str, *, count: int, progress) ->
     max_bytes = src.max_bytes
     tally = _Tally()
     names: list[str] = []
-    entries: list[str] = []
     n = count
-    with tarfile.open(tar_path, "r|*") as tf:
+    with (open(tar_path, "rb") as fh,
+          tarfile.open(fileobj=(hashed := _HashedFile(fh)), mode="r|*") as tf):
         for member in tf:
-            entries.append(_tar_entry(member))
             if member.issym() or member.islnk():
                 tally.skipped_links += 1            # a link carries no bytes of its own
                 continue
@@ -5119,6 +5118,7 @@ def _ingest_tar(case, src, tar_path: Path, fmt: str, *, count: int, progress) ->
                 case.db.commit()
                 if progress:
                     progress(n)
+        identity = hashed.finish()
     # The wrapper folder, and which members are other storage views of the same file,
     # are only known once every name has streamed past.
     root = common_root(names)
@@ -5137,7 +5137,7 @@ def _ingest_tar(case, src, tar_path: Path, fmt: str, *, count: int, progress) ->
     tally.registered -= removed
     n -= removed
     if not _only_documents(src):
-        case.db.set_meta(f"{_meta_key(src.name)}:inventory", _inventory_digest(entries))
+        case.db.set_meta(f"{_meta_key(src.name)}:identity", identity)
     _finish(case, src, tar_path, fmt=fmt, root=root, stage=stage, reason=reason,
             tally=tally, timestamps=f"tar header on all {tally.registered} registered members")
     if progress:
@@ -5179,31 +5179,49 @@ def _verify_members(case, name: str, zf: zipfile.ZipFile, limit: int = 20,
     return problems
 
 
-def _tar_entry(member: tarfile.TarInfo) -> str:
-    """One member of a tar, of any type, as ``_inventory_digest`` counts it."""
-    return ascii((member.name, member.type, member.size, int(member.mtime), member.linkname))
+class _HashedFile:
+    """A tar read once from start to end, and hashed as it is read. A tar keeps no
+    checksum of a member, so only the bytes say what one the case did not register
+    holds."""
+
+    def __init__(self, fh):
+        self._fh = fh
+        self._digest = hashlib.sha256()
+
+    def read(self, size: int = -1) -> bytes:
+        block = self._fh.read(size)
+        self._digest.update(block)
+        return block
+
+    def finish(self) -> str:
+        """The SHA-256 of the whole file: tarfile stops at the end-of-archive mark."""
+        while self.read(1 << 20):
+            pass
+        return self._digest.hexdigest()
 
 
-def _inventory_digest(entries: list[str]) -> str:
-    """One value over every member of a tar, whatever their order: files the case
-    registered, files it did not, folders and links. It says the tar lists the same
-    members, and nothing about their bytes."""
-    return hashlib.sha256("\n".join(sorted(entries)).encode("ascii")).hexdigest()
+def _zip_identity(zf: zipfile.ZipFile) -> str:
+    """One value over a zip's directory: the path, size, CRC and date of every member,
+    registered or not, in its order. No member is read."""
+    digest = hashlib.sha256()
+    for i in zf.infolist():
+        digest.update(ascii((i.filename, i.file_size, i.CRC, i.date_time)).encode("ascii"))
+    return digest.hexdigest()
 
 
-def _tar_index(tar_path: Path, entries: list[str] | None = None) -> dict[str, tuple[int, int, int]]:
+def _tar_index(tar_path: Path) -> tuple[dict[str, tuple[int, int, int]], str]:
     """``name -> (size, mtime, data offset)`` for every regular member, from one
-    streaming pass. This is the whole read for a tar; there is no directory to consult.
-    ``entries``, when given, is filled with every member for ``_inventory_digest``."""
+    streaming pass, and the SHA-256 of the whole tar. This is the whole read for a tar;
+    there is no directory to consult."""
     index: dict[str, tuple[int, int, int]] = {}
-    with tarfile.open(tar_path, "r|*") as tf:
-        for member in tf:
-            if entries is not None:
-                entries.append(_tar_entry(member))
-            if member.isreg():
-                index[_tar_name(member)] = (member.size, int(member.mtime),
-                                            int(member.offset_data))
-    return index
+    with open(tar_path, "rb") as fh:
+        hashed = _HashedFile(fh)
+        with tarfile.open(fileobj=hashed, mode="r|*") as tf:
+            for member in tf:
+                if member.isreg():
+                    index[_tar_name(member)] = (member.size, int(member.mtime),
+                                                int(member.offset_data))
+        return index, hashed.finish()
 
 
 def _verify_tar_members(case, name: str, index: dict, limit: int = 20,
@@ -5377,7 +5395,7 @@ def relink_source(case, name: str, new_path: str | Path) -> dict:
         raise ValueError(f"{new.name} is a {fmt} and the case registered {name!r} "
                          f"from a {rec['format']}")
     index: dict = {}
-    entries: list[str] = []
+    identity = ""
     if fmt in IMAGE_FORMATS:
         _drop_image(str(new))
         try:
@@ -5411,9 +5429,10 @@ def relink_source(case, name: str, new_path: str | Path) -> dict:
             raise ValueError(f"cannot open {new}: {exc}") from exc
         with zf:
             problems = _verify_members(case, name, zf, skip_nested=True)
+            identity = _zip_identity(zf)
     else:
         try:
-            index = _tar_index(new, entries)
+            index, identity = _tar_index(new)
         except (OSError, tarfile.TarError, EOFError) as exc:
             raise ValueError(f"cannot read {new}: {exc}") from exc
         problems = _verify_tar_members(case, name, index, skip_nested=True)
@@ -5432,8 +5451,8 @@ def relink_source(case, name: str, new_path: str | Path) -> dict:
             f"{key}:segments": str(segments), f"{key}:segment_stamps": json.dumps(stamps),
             f"{key}:path": str(new), f"{key}:size": str(size), f"{key}:mtime": str(mtime),
             f"{key}:format": fmt})
-    if entries:
-        case.db.set_meta(f"{key}:inventory", _inventory_digest(entries))
+    if identity:
+        case.db.set_meta(f"{key}:identity", identity)
     if fmt == FORMAT_TAR:
         for r in case.db.iter_files("source = ? AND container_id IS NULL", (name,)):
             case.db.update_file(r["id"], member_offset=index[r["orig_path"]][2])
@@ -6154,7 +6173,7 @@ def unstage_source(case, name: str) -> int:
         problems = _verify_members(case, name, zf)
     else:
         try:
-            index = _tar_index(Path(rec["path"]))
+            index, _ = _tar_index(Path(rec["path"]))
         except (OSError, tarfile.TarError, EOFError) as exc:
             raise ArchiveUnavailable(
                 f"cannot open the source archive ({exc}): {rec['path']}") from exc

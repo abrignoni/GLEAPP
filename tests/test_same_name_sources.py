@@ -747,3 +747,97 @@ def test_a_set_at_the_same_paths_is_checked_disk_by_disk(tmp_path):
     finally:
         archive.close_zips()
         case.close()
+
+
+def _zip_of(folder: Path, members: dict[str, bytes]) -> Path:
+    folder.mkdir()
+    p = folder / "Export.zip"
+    with zipfile.ZipFile(p, "w") as zf:
+        for k, v in members.items():
+            zf.writestr(zipfile.ZipInfo(k, (2023, 6, 1, 12, 30, 0)), v)
+    return p
+
+
+@pytest.mark.parametrize("processed", [False, True], ids=["unhashed", "hashed"])
+@pytest.mark.parametrize("make, before, after", [
+    (_zip_of, "notes12.txt", "photo12.jpg"),        # a zip lists each member's CRC
+    (_zip_of, "blob", "blob"),
+    (_tar_of, "blob", "blob"),                      # a tar says nothing of its bytes
+], ids=["zip renamed", "zip", "tar"])
+def test_a_file_the_case_did_not_register_can_tell_two_archives_apart(
+        tmp_path, make, before, after, processed):
+    """The first archive is offline and the second is the same size and holds every file
+    registered from it, and a picture where the first had a file that was not one."""
+    one = make(tmp_path / "1", {**_members(1), before: bytes(len(OWN[2]))})
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, one)
+        if processed:
+            process(case, workers=1, keyframes=1, screen=False)
+        _release()
+        size = one.stat().st_size
+        (tmp_path / "1").rename(tmp_path / "unplugged")
+        two = make(tmp_path / "2", {**_members(1), after: OWN[2]})
+        assert two.stat().st_size == size
+        assert _ingest(case, two) == f"Export (2){one.suffix}"
+        assert {k: len(v) for k, v in _by_source(case).items()} == {
+            one.name: 2, f"Export (2){one.suffix}": 3}
+        # and the first one is still known where it went
+        assert _ingest(case, tmp_path / "unplugged" / one.name) == one.name
+    finally:
+        _release()
+        case.close()
+
+
+def test_a_zip_relinked_to_a_repacked_one_is_known_again_when_that_one_moves(tmp_path):
+    one = _zip_of(tmp_path / "1", _members(1))
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, one)
+        _release()
+        (tmp_path / "1").rename(tmp_path / "unplugged")
+        repacked = _zip_of(tmp_path / "2", {"notes.txt": b"x", **_members(1)})
+        archive.relink_source(case, "Export.zip", repacked)
+        _release()
+        (tmp_path / "2").rename(tmp_path / "3")
+        assert _ingest(case, tmp_path / "3" / "Export.zip") == "Export.zip"
+        assert case.db.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 2
+    finally:
+        _release()
+        case.close()
+
+
+@KINDS
+def test_an_older_case_relinked_to_another_file_name_keeps_its_copies(tmp_path, make):
+    """A case made before staging folders were recorded has its copies in the folder the
+    first file name gave, whatever the file is called now."""
+    one = make(tmp_path / "1", 1)
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    try:
+        _ingest(case, one, stage=True)
+        process(case, workers=1, keyframes=1, screen=False)
+        _release()
+        case.db.conn.execute("DELETE FROM meta WHERE key LIKE '%:slug'")
+        case.db.commit()
+        renamed = one.rename(one.with_name(f"Renamed{one.suffix}"))
+        archive.relink_source(case, one.name, renamed)
+        _release()
+        paths = sorted(r["path"] for r in case.db.iter_files())
+
+        second = _ingest(case, make(tmp_path / "2", 2), stage=True)
+        assert second == f"Export (2){one.suffix}"
+        process(case, workers=1, keyframes=1, screen=False)
+        assert _by_source(case) == {one.name: _pictures(1), second: _pictures(2)}
+        for r in case.db.iter_files():
+            assert _sha(Path(r["path"]).read_bytes()) == r["sha256"]
+
+        # read again under its own name, it goes back to its own copies
+        sources, _ = parse_source_spec(renamed)
+        sources[0].name, sources[0].stage = one.name, True
+        ingest_sources(case, sources)
+        assert sources[0].name == one.name
+        assert sorted(r["path"] for r in case.db.iter_files(
+            "source = ?", (one.name,))) == paths
+    finally:
+        _release()
+        case.close()
