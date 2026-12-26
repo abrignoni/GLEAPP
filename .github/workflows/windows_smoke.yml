@@ -66,6 +66,14 @@ jobs:
         run: |
           python -c "import shutil, sys; p = shutil.which('sqlite3'); print('sqlite3 ->', p); sys.exit(0 if p else 1)"
 
+      # The tests commit to SQLite constantly, and each commit waits for the disk. A flush took
+      # 3.6 to 5.5 ms on C:, where TEMP is, and 0.1 ms on D:, where the runner keeps its own
+      # temporary folder.
+      - name: Put the tests' temporary files on the faster drive
+        run: |
+          echo "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          echo "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+
       - name: Import every gleapp module on Windows
         run: python tools/ci_import_smoke.py
 
