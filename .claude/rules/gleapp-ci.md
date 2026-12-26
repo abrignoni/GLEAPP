@@ -32,6 +32,9 @@ merge-base comparison, so an import it cannot resolve counts as introduced.
 Windows does not ship it. Without that, the one test covering that path skipped on
 Windows, and a skipped test reports green.
 
+Its temporary files go to `RUNNER_TEMP`, on D:. The suite spends most of its time on C:
+waiting for the disk: with four processes the processor was 27% busy there and 91% on D:.
+
 ## The frozen build runs on packaging changes, weekly, and on demand
 
 `test_builds` builds on Windows, macOS and Linux, smoke-tests the result headless, builds
