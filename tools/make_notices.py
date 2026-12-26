@@ -41,7 +41,7 @@ from pathlib import Path
 BUILD_ONLY = {
     "pip", "setuptools", "wheel", "pyinstaller", "pyinstaller-hooks-contrib",
     "altgraph", "macholib", "pefile", "pywin32-ctypes",
-    "pytest", "iniconfig", "pluggy", "piexif", "pylint", "astroid",
+    "pytest", "pytest-xdist", "execnet", "iniconfig", "pluggy", "piexif", "pylint", "astroid",
     # the encoder that writes the HEIC test fixture; the app decodes with pi-heif
     # and packaging/gleapp.spec excludes this one from the build
     "pillow-heif",
