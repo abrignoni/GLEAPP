@@ -12,6 +12,7 @@ import sqlite3
 import struct
 from pathlib import Path
 
+import cv2
 import heicreader
 import numpy as np
 import pillow_heif
@@ -132,6 +133,72 @@ def test_a_turned_video_is_upright(tmp_path, codec, turn, matrix, top):
 
 
 @BOTH
+@pytest.mark.parametrize("matrix, corner", [
+    ((-1, 0, 0, 1), "lower right"), ((1, 0, 0, -1), "upper left"),
+    ((0, 1, 1, 0), "upper right"), ((0, -1, -1, 0), "lower left")])
+def test_a_mirrored_video_is_mirrored(tmp_path, codec, matrix, corner):
+    """As a front camera app can store it: the picture as recorded and the mirroring apart."""
+    data = bytearray(_clip(codec))
+    at = data.index(b"tkhd") + 44
+    a, b, c, d = (v << 16 for v in matrix)
+    data[at:at + 20] = struct.pack(">5i", a, b, 0, c, d)
+    path = _write(tmp_path, bytes(data))
+    for frames in (media.extract_video(path, tmp_path / "t", count=1)["frames"],
+                   media.extract_keyframes(path, tmp_path / "t", count=1)):
+        im = frames[0][2]
+        # the clip has a black square in its lower left corner
+        y, x = np.argwhere(np.asarray(im.convert("L")) < 40).mean(axis=0)
+        got = f"{'upper' if y < im.height / 2 else 'lower'} {'left' if x < im.width / 2 else 'right'}"
+        assert got == corner
+
+
+def test_a_joined_video_is_drawn_with_the_settings_of_each_part(tmp_path):
+    """``joined-hevc.mp4``: seconds 0 to 3 and 4 to 7 encoded with different settings, in one
+    track with two descriptions, as an app joins videos without encoding them again."""
+    got = media.extract_video(FIXTURES / "joined-hevc.mp4", tmp_path / "t", count=8)
+    assert got["error"] == "" and [_second(im) for _t, _n, im in got["frames"]] == list(range(8))
+    # the second part is not drawn right with the settings of the first
+    off = [np.abs(np.asarray(im)[48, 64].astype(int) - COLORS[i]).sum()
+           for i, (_t, _n, im) in enumerate(got["frames"])]
+    assert max(off) < 60
+
+
+def test_a_picture_is_drawn_with_the_settings_it_names():
+    found = keyframes._split(_first_key("hevc"))  # pylint: disable=protected-access
+    units = keyframes._hevc_units(found)  # pylint: disable=protected-access
+    settings = {keyframes._setting(x): x for x in units  # pylint: disable=protected-access
+                if keyframes._is_setting(x)}             # pylint: disable=protected-access
+    assert set(settings) == {(32, 0), (33, 0), (34, 0)}
+    picture = next(x for x in units if x[0] >> 1 & 63 < 32)
+    # another one, with the number 1, is there as well and is read last
+    settings[33, 1] = b"other"
+    assert keyframes._sps_of(settings, picture) == settings[33, 0]  # pylint: disable=protected-access
+
+
+def _first_key(codec: str) -> bytes:
+    cap = cv2.VideoCapture(str(FIXTURES / f"keys-{codec}.mp4"), cv2.CAP_FFMPEG,
+                           [cv2.CAP_PROP_FORMAT, -1])
+    try:
+        assert cap.grab()
+        return cap.retrieve()[1].tobytes()
+    finally:
+        cap.release()
+
+
+@BOTH
+def test_a_file_without_frames_is_left_to_the_text_for_its_kind(tmp_path, monkeypatch, codec):
+    """The first segment of a streamed video holds the settings and no frame, by design."""
+    _here(monkeypatch)
+    case = _case(tmp_path, init=_init_segment(_clip(codec)))
+    try:
+        process(case, workers=1, screen=False)
+        row = next(iter(case.db.iter_files()))
+        assert row["error"].startswith("Fragmented-MP4 init segment"), row["error"]
+    finally:
+        case.close()
+
+
+@BOTH
 def test_a_cut_video_is_named_as_cut(tmp_path, codec):
     data = _keys_first(_clip(codec))
     whole = media.extract_video(_write(tmp_path, data), tmp_path / "t", count=6)
@@ -184,6 +251,16 @@ def test_a_slow_drive_gets_time_for_a_large_video(tmp_path, monkeypatch):
 
 # ---- in a case --------------------------------------------------------------
 
+def _init_segment(data: bytes) -> bytes:
+    """The boxes in front of the media, with the tables of the frames empty."""
+    data = _keys_first(data)
+    data = bytearray(data[:data.index(b"mdat") - 4])
+    for kind in (b"stts", b"ctts", b"stss", b"stsc", b"stco", b"stsz"):
+        at = data.index(kind) + 8 + 4 * (kind == b"stsz")
+        data[at:at + 4] = bytes(4)
+    return bytes(data)
+
+
 def _here(monkeypatch):
     """The video pass without its child process, so that the decoder of the test answers."""
     from gleapp._vidworker import run
@@ -230,6 +307,23 @@ def test_a_video_nothing_could_decode_never_looks_examined(tmp_path, monkeypatch
         assert process(case, workers=1, screen=False).errors == 0
         assert undecoded(case) == (0, 0)
         assert all(r["thumb"] and r["error"] is None for r in case.db.iter_files())
+    finally:
+        case.close()
+
+
+def test_a_cut_video_without_a_decoder_says_both(tmp_path, monkeypatch):
+    monkeypatch.setattr(heicreader, "_helper", _None())
+    _here(monkeypatch)
+    data = _keys_first(_clip("hevc"))
+    case = _case(tmp_path, cut=data[:len(data) * 3 // 4])
+    try:
+        assert process(case, workers=1, screen=False).errors == 1
+        error = next(iter(case.db.iter_files()))["error"]
+        assert error.startswith(f"{imaging.NOT_DECODED} The file is cut short, ")
+        assert undecoded(case) == (0, 1)
+        page, errors = _reports(case, tmp_path)
+        assert page.count(error) == 1 and errors["cut.mp4"] == error
+        assert "Videos not decoded in processing" in page
     finally:
         case.close()
 

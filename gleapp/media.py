@@ -213,12 +213,16 @@ def extract_keyframes(
     count: int = 8,
 ) -> list[tuple[float, str, Image.Image]]:
     """Grab up to ``count`` evenly spaced frames; return (ts, filename, pil)."""
+    from . import keyframes
+
     thumb_dir.mkdir(parents=True, exist_ok=True)
     cap = cv2.VideoCapture(str(path))
     out: list[tuple[float, str, Image.Image]] = []
     try:
         if not cap.isOpened():
             return out
+        # FFmpeg reads the turn but not the mirroring; other readers have their own ways
+        flip = keyframes.mirror(path) if cap.getBackendName() == "FFMPEG" else None
         fps = cap.get(cv2.CAP_PROP_FPS) or 0
         total = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
         if fps <= 0:
@@ -235,6 +239,8 @@ def extract_keyframes(
 
         def keep(i: int, fno: int, frame) -> None:
             pil = _frame_to_pil(frame)
+            if flip is not None:
+                pil = pil.transpose(flip)
             name = _thumb_name(str(path), f"#kf{i}")
             thumb = pil.copy()
             thumb.thumbnail(THUMB_SIZE, Image.LANCZOS)

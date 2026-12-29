@@ -8,7 +8,9 @@ are drawn by OpenCV, each one from its own small stream in memory.
 
 from __future__ import annotations
 
+import bisect
 import io
+import mmap
 import os
 import struct
 from pathlib import Path
@@ -97,8 +99,12 @@ def _hevc_units(units: list[bytes]) -> list[bytes]:
 
 
 def _setting(x: bytes):
-    kind = x[0] >> 1 & 63                      # a file can hold several PPS, each has a number
-    return kind, _Bits(x[2:12]).ue() if kind == 34 else 0
+    """What a setting is: its kind and its number, as a file can hold several of a kind."""
+    kind = x[0] >> 1 & 63
+    try:
+        return kind, x[2] >> 4 if kind == 32 else _sps(x)[0] if kind == 33 else _Bits(x[2:12]).ue()
+    except ValueError:
+        return kind, 0
 
 
 def _is_setting(x: bytes) -> bool:
@@ -118,15 +124,24 @@ def _sps(x: bytes):
         b.u(2 * (8 - layers))
     for a, c in subs:
         b.u(88 * a + 8 * c)
-    b.ue()
-    chroma = b.ue()
+    number, chroma = b.ue(), b.ue()
     if chroma == 3:
         b.u(1)
     w, h = b.ue(), b.ue()
     crop = [b.ue() for _ in range(4)] if b.u(1) else [0] * 4
     luma, colour = b.ue(), b.ue()
     sx, sy = {1: (2, 2), 2: (2, 1)}.get(chroma, (1, 1))
-    return profile, chroma, luma, colour, w - sx * (crop[0] + crop[1]), h - sy * (crop[2] + crop[3])
+    return number, profile, chroma, luma, colour, w - sx * (crop[0] + crop[1]), h - sy * (crop[2] + crop[3])
+
+
+def _sps_of(settings: dict, picture: bytes) -> bytes:
+    """The sequence settings a key picture uses: it names its picture settings (PPS), and
+    those name them."""
+    b = _Bits(picture[2:12])
+    b.u(2)
+    b = _Bits(settings[34, b.ue()][2:12])
+    b.ue()
+    return settings[33, b.ue()]
 
 
 def _box(kind: bytes, body: bytes) -> bytes:
@@ -138,7 +153,7 @@ def _full(kind: bytes, body: bytes, version: int = 0) -> bytes:
 
 
 def _heic(settings: dict, units: list[bytes]) -> bytes:
-    profile, chroma, luma, colour, w, h = _sps(next(x for k, x in settings.items() if k[0] == 33))
+    _, profile, chroma, luma, colour, w, h = _sps(_sps_of(settings, units[0]))
     data = b"".join(struct.pack(">I", len(x)) + x for x in units)
     hvcc = (b"\1" + profile + bytes([0xF0, 0, 0xFC, 0xFC | chroma, 0xF8 | luma, 0xF8 | colour,
                                      0, 0, 0x0F, 3]))
@@ -162,10 +177,23 @@ def _heic(settings: dict, units: list[bytes]) -> bytes:
     return head + meta(len(head) + len(meta(0)) + 8) + _box(b"mdat", data)
 
 
-def _header(path: str) -> tuple[int, bool]:
-    """From the boxes of an MP4/MOV: how many degrees to turn its pictures (the first video
-    track header, tkhd), and whether the file ends before a box does. (0, False) for other
-    kinds. The raw mode does not say the turn for every file."""
+# ---- the boxes of an MP4 or MOV --------------------------------------------
+
+def _boxes(b: bytes) -> list[tuple[bytes, bytes]]:
+    """The boxes in ``b``, in order: (kind, content)."""
+    out, i = [], 0
+    while i + 8 <= len(b):
+        size, kind = struct.unpack(">I4s", b[i:i + 8])
+        if size < 8:
+            break
+        out.append((kind, b[i + 8:i + size]))
+        i += size
+    return out
+
+
+def _index(path: str) -> tuple[bytes, bool]:
+    """The index (moov) of an MP4/MOV, and whether the file ends before a box does.
+    (b"", False) for other kinds."""
     moov, cut = b"", False
     try:
         with open(path, "rb") as fh:
@@ -176,7 +204,7 @@ def _header(path: str) -> tuple[int, bool]:
                 size, kind = struct.unpack(">I4s", head[:8])
                 skip = 8
                 if at == 0 and kind not in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"):
-                    return 0, False
+                    return b"", False
                 if size == 1:
                     size, skip = struct.unpack(">Q", head[8:16])[0], 16
                 if size == 0:
@@ -188,29 +216,97 @@ def _header(path: str) -> tuple[int, bool]:
                     moov = fh.read(min(size - skip, 64 << 20))
                 at += size
                 cut = at > end and kind.isalnum()
-        i = 0
+    except (OSError, struct.error):
+        pass
+    return moov, cut
+
+
+def _position(moov: bytes) -> tuple[int, Image.Transpose | None]:
+    """How many degrees to turn the pictures, and the mirroring after that, from the header
+    of the first video track (tkhd). The raw mode does not say the turn for every file, and
+    OpenCV leaves the mirroring out."""
+    i = 0
+    try:
         while (i := moov.find(b"tkhd", i)) >= 0:
             q = i + 4 + (52 if moov[i + 4] else 40)
-            a, b = struct.unpack(">2i", moov[q:q + 8])
+            a, b, _, c, d = struct.unpack(">5i", moov[q:q + 20])
             if struct.unpack(">I", moov[q + 36:q + 40])[0]:
                 sign = ((a > 0) - (a < 0), (b > 0) - (b < 0))
-                return {(0, 1): 90, (-1, 0): 180, (0, -1): 270}.get(sign, 0), cut
+                turn = {(0, 1): 90, (-1, 0): 180, (0, -1): 270}.get(sign, 0)
+                flip = None
+                if a * d < b * c:
+                    flip = (Image.Transpose.FLIP_TOP_BOTTOM if turn in (0, 180) else
+                            Image.Transpose.FLIP_LEFT_RIGHT)
+                return turn, flip
             i += 4
-    except (OSError, struct.error, IndexError):
+    except (struct.error, IndexError):
         pass
-    return 0, cut
+    return 0, None
+
+
+def _joined(moov: bytes) -> tuple[list[bytes], list[int], list[int]] | None:
+    """For a track joined from videos with different decoder settings, as an app does without
+    encoding them again: the settings (hvcC), where each chunk of the track starts in the
+    file, and which settings it uses. None for a track with one description."""
+    i = 0
+    while (i := moov.find(b"stsd", i)) >= 0:
+        entries = _boxes(moov[i + 12:i - 4 + int.from_bytes(moov[max(i - 4, 0):i], "big")])
+        if len(entries) > 1 and entries[0][0] in HEVC | H264:
+            break
+        i += 4
+    else:
+        return None
+    settings = [dict(_boxes(body[78:])).get(b"hvcC", b"") for _kind, body in entries]
+    table = dict(_boxes(moov[moov.rfind(b"stbl", 0, i) + 4:]))
+    wide = b"co64" in table
+    offsets = table.get(b"co64" if wide else b"stco", b"")[8:]
+    width = 8 if wide else 4
+    offsets = [int.from_bytes(offsets[k:k + width], "big") for k in range(0, len(offsets), width)]
+    runs = table.get(b"stsc", b"")[8:]
+    runs = list(struct.iter_unpack(">III", runs[:len(runs) // 12 * 12]))
+    uses = [0] * len(offsets)
+    for first, _samples, number in runs:
+        uses[first - 1:] = [number - 1] * len(uses[first - 1:])
+    return settings, offsets, uses
+
+
+def _own_settings(path: str, joined: tuple, packets: dict[int, bytes]) -> dict[int, bytes]:
+    """The settings of each of these key frames. The packets do not say which chunk they are
+    of, so the picture is looked up in the file."""
+    settings, offsets, uses = joined
+    order = sorted(range(len(offsets)), key=offsets.__getitem__)
+    starts = [offsets[k] for k in order]
+    out, at = {}, 0
+    with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        for i, packet in packets.items():
+            unit = next((x for x in _hevc_units(_split(packet)) if x[0] >> 1 & 63 < 32), b"")
+            found = data.find(unit, at) if unit else -1
+            if found < 0:
+                continue
+            at = found
+            k = bisect.bisect_right(starts, at) - 1
+            if k >= 0 and uses[order[k]] < len(settings):
+                out[i] = settings[uses[order[k]]]
+    return out
+
+
+def mirror(path: str | Path) -> Image.Transpose | None:
+    """The mirroring an MP4/MOV asks for, which OpenCV leaves out when it decodes one."""
+    return _position(_index(str(path))[0])[1]
 
 
 def cut_short(path: str | Path) -> bool:
     """Whether an MP4/MOV ends before its own boxes do."""
-    return _header(str(path))[1]
+    return _index(str(path))[1]
 
 
-def _draw_hevc(settings: dict, packet: bytes) -> Image.Image:
+def _draw_hevc(settings: dict, packet: bytes, added: list[bytes] = ()) -> Image.Image:
+    """``added``: settings FFmpeg put into the packet that are not the picture's own."""
     own, units = dict(settings), []
     for x in _hevc_units(_split(packet)):
         if _is_setting(x):
-            own[_setting(x)] = x
+            if x not in added:
+                own[_setting(x)] = x
         elif x[0] >> 1 & 63 < 32:
             units.append(x)
     return heicreader.to_pil(_heic(own, units)).convert("RGB")
@@ -292,9 +388,11 @@ def pictures(path: str | Path, count: int) -> dict | None:
                 times.append(cap.get(cv2.CAP_PROP_POS_MSEC) / 1000)
     finally:
         cap.release()
-    if not hevc and len(times) < 2:
+    moov, cut = _index(path)
+    joined = _joined(moov)
+    if not hevc and (len(times) < 2 or joined):
         return None
-    known, cut = _header(path)
+    known, flip = _position(moov)
     turn = known or turn
     if turn in (90, 270):
         w, h = h, w
@@ -317,9 +415,14 @@ def pictures(path: str | Path, count: int) -> dict | None:
     out["asked"] = len(chosen)
     if missing := set(chosen) - set(packets):
         packets.update(_packets(path, missing))
+    own = _own_settings(path, joined, {i: packets[i] for i in chosen}) if joined else {}
     for i in chosen:
         try:
-            im = _draw_hevc(settings, packets[i]) if hevc else _draw_h264(setup, packets[i])
+            if i in own:
+                im = _draw_hevc({_setting(x): x for x in _hevc_units(_setup(own[i], True))
+                                 if _is_setting(x)}, packets[i], setup)
+            else:
+                im = _draw_hevc(settings, packets[i]) if hevc else _draw_h264(setup, packets[i])
         except heicreader.Unavailable:
             out["no_decoder"] = True
             return out
@@ -336,22 +439,24 @@ def pictures(path: str | Path, count: int) -> dict | None:
         if turn:
             im = im.transpose({90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180,
                                270: Image.Transpose.ROTATE_90}[turn])
+        if flip is not None:
+            im = im.transpose(flip)
         out["frames"].append((times[i], im))
     # OpenCV can also read an H.264 video from its start, so nothing is given up here
     return out if hevc or len(out["frames"]) == len(chosen) else None
 
 
 def trouble(got: dict) -> str:
-    """What goes in the error column: why a video was not, or not wholly, looked at."""
-    if got["no_decoder"]:
-        return imaging.NOT_DECODED
+    """What goes in the error column: why a video was not, or not wholly, looked at. Empty
+    for a complete file without frames: the caller says which kind that is."""
     drawn, asked = len(got["frames"]), got["asked"]
     said = []
     if got["cut"]:
-        said.append(f"the file is cut short, {got['packets']} of {got['declared']} frames "
-                    "are in it.")
-    elif not got["packets"]:
-        said.append("none of its frames could be read.")
+        said.append("the file is cut short" + (
+            f", {got['packets']} of {got['declared']} frames are in it."
+            if got["packets"] < got["declared"] else "."))
+    if got["no_decoder"]:
+        return " ".join([imaging.NOT_DECODED] + [x[0].upper() + x[1:] for x in said])
     if drawn < asked:
         said.append(f"{drawn} of {asked} key frames could be drawn." if drawn else
                     "no key frame could be drawn.")

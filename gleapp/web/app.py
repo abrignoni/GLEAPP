@@ -2199,7 +2199,7 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
             "THEN 1 ELSE 0 END) ws, "
             "COALESCE(SUM(error IS NOT NULL), 0) n_err, "
             f"COALESCE(SUM({_retryable}), 0) n_retry, "
-            f"COALESCE(SUM(error = '{imaging.NOT_DECODED}'), 0) n_undecoded, "
+            f"COALESCE(SUM(error LIKE '{imaging.NOT_DECODED}%'), 0) n_undecoded, "
             f"COALESCE(SUM({_arch}), 0) arch_total, "
             f"SUM(CASE WHEN {_arch} AND id IN (SELECT container_id FROM files "
             "WHERE container_id IS NOT NULL) THEN 1 ELSE 0 END) arch_expanded "

@@ -779,7 +779,7 @@ def undecoded(case: Case) -> tuple[int, int]:
     processed."""
     return tuple(case.db.conn.execute(
         "SELECT COALESCE(SUM(kind != 'video'), 0), COALESCE(SUM(kind = 'video'), 0) "
-        "FROM files WHERE error = ?", (imaging.NOT_DECODED,)).fetchone())
+        "FROM files WHERE error LIKE ?", (f"{imaging.NOT_DECODED}%",)).fetchone())
 
 
 def heic_decoders(case: Case) -> list[str]:
