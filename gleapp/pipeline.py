@@ -305,6 +305,7 @@ def _process_one_at(thumb_dir, row, local: str, *, force: bool, keyframes: int,
     kfs: list[tuple[float, str, str | None, list[dict]]] = []
     faces_detected: list[dict] = []
     heic: str | None = None
+    trouble: str | None = None
     try:
         # A Project VIC import supplies the hashes the exporting tool recorded, and
         # those are trusted rather than recomputed. Which hashes arrive is up to the
@@ -415,23 +416,27 @@ def _process_one_at(thumb_dir, row, local: str, *, force: bool, keyframes: int,
                 if v is not None:
                     upd[k] = v
             frames = res.get("frames", [])
-            if frames:
-                mid = len(frames) // 2
-                upd["thumb"] = frames[mid]["name"]
-                upd["phash"] = frames[mid]["phash"]
-                for fr in frames:
-                    # a face belongs to one key frame, not the video as a whole -
-                    # the embedding crossed the subprocess boundary as base64
-                    # (see _vidworker.run), decode it back to real bytes here
-                    kf_faces = fr.get("face_records", [])
-                    for fc in kf_faces:
-                        if fc.get("embedding"):
-                            fc["embedding"] = base64.b64decode(fc["embedding"])
-                    kfs.append((fr["ts"], fr["name"], fr["phash"], kf_faces))
-                if screen:
-                    upd["faces"] = res.get("faces", 0)
-                    upd["skin_ratio"] = res.get("skin_ratio", 0.0)
-        upd["error"] = heic or None
+            if not frames:
+                upd["error"] = res.get("error") or _video_failure_reason(
+                    decode_path, "no video frames could be read (truncated or unsupported)")
+                return {"id": fid, "status": "error", "fields": upd, "keyframes": []}
+            trouble = res.get("error")
+            mid = len(frames) // 2
+            upd["thumb"] = frames[mid]["name"]
+            upd["phash"] = frames[mid]["phash"]
+            for fr in frames:
+                # a face belongs to one key frame, not the video as a whole -
+                # the embedding crossed the subprocess boundary as base64
+                # (see _vidworker.run), decode it back to real bytes here
+                kf_faces = fr.get("face_records", [])
+                for fc in kf_faces:
+                    if fc.get("embedding"):
+                        fc["embedding"] = base64.b64decode(fc["embedding"])
+                kfs.append((fr["ts"], fr["name"], fr["phash"], kf_faces))
+            if screen:
+                upd["faces"] = res.get("faces", 0)
+                upd["skin_ratio"] = res.get("skin_ratio", 0.0)
+        upd["error"] = heic or trouble or None
         return {"id": fid, "status": "ok", "fields": upd, "keyframes": kfs,
                 "faces_detected": faces_detected, "heic": heic is not None}
     except Exception as exc:  # noqa: BLE001 - record and continue
@@ -688,7 +693,7 @@ def _video_result_to_payload(row, res: dict | None, *, screen: bool,
             upd[k] = v
     frames = res.get("frames") or []
     if not frames:
-        upd["error"] = _video_failure_reason(
+        upd["error"] = res.get("error") or _video_failure_reason(
             src, "no video frames could be read (truncated or unsupported)")
         return {"id": fid, "status": "error", "fields": upd, "keyframes": []}
     mid = len(frames) // 2
@@ -707,7 +712,7 @@ def _video_result_to_payload(row, res: dict | None, *, screen: bool,
     if screen:
         upd["faces"] = res.get("faces", 0)
         upd["skin_ratio"] = res.get("skin_ratio", 0.0)
-    upd["error"] = None
+    upd["error"] = res.get("error") or None
     return {"id": fid, "status": "ok", "fields": upd, "keyframes": kfs}
 
 
@@ -769,10 +774,12 @@ def heic_waiting(case: Case) -> int:
         f"SELECT COUNT(*) FROM files WHERE {_heic_where('IS NULL')}").fetchone()[0]
 
 
-def heic_undecoded(case: Case) -> int:
-    """How many HEIC photos no decoder was there for when they were processed."""
-    return case.db.conn.execute("SELECT COUNT(*) FROM files WHERE error = ?",
-                                (imaging.NOT_DECODED,)).fetchone()[0]
+def undecoded(case: Case) -> tuple[int, int]:
+    """How many HEIC photos and how many videos no decoder was there for when they were
+    processed."""
+    return tuple(case.db.conn.execute(
+        "SELECT COALESCE(SUM(kind != 'video'), 0), COALESCE(SUM(kind = 'video'), 0) "
+        "FROM files WHERE error LIKE ?", (f"{imaging.NOT_DECODED}%",)).fetchone())
 
 
 def heic_decoders(case: Case) -> list[str]:

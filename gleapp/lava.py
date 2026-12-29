@@ -931,13 +931,14 @@ def _artifact_keyframes(writer: "_Writer", rows: list[dict],
         description="Frames GLEAPP extracted from the videos in this case.",
         notes=(
             "One row per extracted frame. Offset is how far into the video the frame "
-            "was taken, measured from the start of the file, and the frames are "
-            "spaced evenly rather than chosen for content: they are a sample of the "
+            "was taken, measured from the start of the file. The frames are spaced "
+            "evenly, or are the key frames stored nearest to evenly spaced places, "
+            "and are not chosen for content: they are a sample of the "
             "video, not its contents, and something between two of them is not shown "
-            "here. The frames are thumbnails this case already holds, so they are "
+            "here. A video that stores few key frames has fewer rows. The frames are thumbnails this case already holds, so they are "
             "shown even where the video's own bytes could not be produced, which is "
             "why a video can have no picture in Media Files and still have rows here. "
-            "The count per video is set when the case is processed. Perceptual "
+            "The most a video can have is set when the case is processed. Perceptual "
             "Hash is that frame's own hash, which is what lets a still found "
             "elsewhere be matched against the video it came from; it is an assessment "
             "by this tool and not byte equality. A video with no rows here had no "

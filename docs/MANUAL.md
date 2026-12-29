@@ -169,7 +169,7 @@ your user settings, not in any case.
 **Ingest options** (under **Processing options**, collapsed until you click it):
 
 - *Face / skin tone pre-processing*: on by default, and can be run later.
-- *Video preview key frames*: default 6.
+- *Video preview key frames*: default 6. A video that stores fewer shows fewer (section 13).
 - *Files processed at once*: by default the machine's number of logical processors, at
   most 16. The form shows how many the machine has, and the slider goes up to that
   number (at most 32). Lowering it leaves more of the processor free while a case
@@ -1315,6 +1315,15 @@ Beyond ordinary JPEG/PNG/GIF/WebP/BMP/TIFF and video, GLEAPP decodes:
   libheif with HEVC support. Without one, GLEAPP says before a run what to install,
   and the photos are listed with their date, camera and place but no picture. Reports
   name the decoder that drew them.
+- **Video**: the pictures of an HEVC or H.264 video are key frames, the pictures it stores
+  whole, taken nearest to evenly spaced places and shown with their own time. That is
+  faster than decoding up to a place, but a short video often stores only one or two, so it
+  shows fewer pictures than the setting asks for, and nothing of what happens between them.
+  Play the video to see all of it. Other videos, and an H.264 video with a single key frame,
+  show evenly spaced frames.
+- **HEVC** needs a decoder on the computer, for videos as for HEIC photos (the same one, see
+  above). Without one an HEVC video has no picture and no faces, and its Error column says
+  *Not decoded*. The command line and the gallery count these videos after a run.
 - **EMF** (Windows Enhanced Metafile): drawn to a picture for the thumbnail
   and the viewer. Drawing one needs Windows; on macOS and Linux an EMF is listed
   with the error *EMF metafile - can only be rendered on Windows*.
@@ -1512,7 +1521,9 @@ the MD5, VIC MediaID, size and other metadata:
 | *Truncated MP4* | The file ends inside one of its MP4 boxes, which the message names: the box declares more bytes than the file has left, so the rest of the file is missing. |
 | *Proprietary app-asset container* | An app's own texture/filter format (e.g. AR make-up filters), not a standard image. |
 | *Snapchat streamed-video fragment* / *fragmented-MP4 init segment* / *MP4 media data with no header* | A segmented download split across many files; no single file is a playable clip. GLEAPP joins ExoPlayer cache pieces itself (see above); other segmented caches are not joined. |
-| *Not decoded: the computer that processed it had no HEVC decoder.* | There was nothing to decode the HEIC photo with, which says nothing about the photo. Date, camera and place are still read. With a decoder installed (see section 13), a new run or **Retry failed files** fills these photos in. |
+| *Not decoded: the computer that processed it had no HEVC decoder.* | There was nothing to decode the HEIC photo or the HEVC video with, which says nothing about the file. Date, camera and place are still read. With a decoder installed (see section 13), a new run or **Retry failed files** fills these files in. |
+| *Damaged video: the file is cut short, about 371 of 743 frames are in it.* | The MP4 or MOV file ends before its own index does. The pictures come from the part that is there. |
+| *Key frames not drawn: 1 of 6. ...* | The decoder of the computer could not read that many of the pictures it was asked for: they are damaged, or of a kind it does not support. If none could be drawn, another computer may be able to. A decoder does not notice all damage, so a picture that looks garbled may have no such note. |
 | *Damaged photo: 40 of 48 parts could be read. The missing parts are striped.* | Part of a HEIC is damaged or missing. The thumbnail shows what could be read, with gray stripes over the rest. It is left out of visual stacks and near-duplicate clusters. |
 | *Audio-frame fragment* / *gzip-compressed web-cache data* | Not an image or video at all, despite the extension. |
 
