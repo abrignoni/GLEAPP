@@ -89,6 +89,15 @@ if __name__ == "__main__":
             print("selfcheck failed loading the content model", file=sys.stderr)
             sys.exit(1)
         print("ok content model")
+        # HEIC is decoded through a helper program of its own, which has to be in the
+        # build and start there. Whether this computer has a decoder is another matter.
+        try:
+            import heicreader
+            print(f"ok heicreader helper {heicreader.helper_version()}")
+        except Exception:  # pylint: disable=broad-exception-caught
+            traceback.print_exc()
+            print("selfcheck failed starting the HEIC helper", file=sys.stderr)
+            sys.exit(1)
         print("selfcheck passed")
         sys.exit(0)
     if wants_web(sys.argv[1:]):

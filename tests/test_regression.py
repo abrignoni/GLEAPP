@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+import heicreader
+
 from gleapp import projectvic
 from gleapp.case import open_case, parse_source_spec
 from gleapp.pipeline import ingest_sources, process
@@ -79,6 +81,8 @@ def test_per_file_expectations(processed):
         if r is None:
             problems.append(f"{rel}: not ingested")
             continue
+        if rel.startswith("heic/") and not heicreader.available():
+            continue                     # tests/test_heic.py covers a computer without a decoder
         exp = meta.get("expect", {})
 
         if exp.get("kind") is None and meta.get("kind"):
@@ -241,8 +245,10 @@ def test_extensionless_and_lzc(processed):
 def test_heic_and_tiff_transcode_for_the_viewer(processed):
     from gleapp import imaging
     _case, _manifest, by_rel, _stats = processed
-    for rel in ("heic/iphone_photo.heic", "images/scan.tiff",
-                "textures/uncompressed.ktx"):
+    rels = ["images/scan.tiff", "textures/uncompressed.ktx"]
+    if heicreader.available():
+        rels.append("heic/iphone_photo.heic")
+    for rel in rels:
         src = _row(by_rel, rel)["path"]
         out = Path(src).with_suffix(".viewtest.jpg")
         assert imaging.transcode_isolated(src, out), f"{rel} did not transcode"

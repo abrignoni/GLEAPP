@@ -9,9 +9,10 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, hashdb, lava, leapphistory, report
+from . import __version__, hashdb, imaging, lava, leapphistory, report
 from .case import carry_options, image_set_source, open_case, parse_source_spec
-from .pipeline import DEFAULT_WORKERS_CAP, default_workers, ingest_sources, process
+from .pipeline import (DEFAULT_WORKERS_CAP, default_workers, heic_waiting, ingest_sources,
+                       process)
 from .similar import find_similar
 
 
@@ -495,6 +496,11 @@ def _run_process(case, args) -> None:
         pct = 100 * done // max(total, 1)
         print(f"\r  processing {done}/{total} ({pct}%)", end="", flush=True)
 
+    waiting = heic_waiting(case)
+    install = imaging.heic_help() if waiting else ""
+    if install:
+        _p(f"warning: This computer cannot decode HEVC. {waiting:,} HEIC photo(s), counted by "
+           f"file name. {install}")
     _p("Processing...")
     stats = process(
         case,

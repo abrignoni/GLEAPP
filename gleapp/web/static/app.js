@@ -5065,6 +5065,10 @@ function askKey(n) {
 async function postIngest(body) {
   const passwords = {}, private_keys = {}, bitlocker = {}, bitlocker_skip = [];
   const apfs = {}, apfs_skip = [], luks = {}, luks_skip = [];
+  const heic = await api("/api/heic").catch(() => ({}));
+  if (heic.install && !await askConfirm("This computer cannot decode HEVC. " + heic.install
+      + "\n\nOK starts without it."))
+    return { error: true, message: "Not started" };
   for (;;) {
     const r = await api("/api/case/ingest", {
       method: "POST", headers: { "Content-Type": "application/json" },

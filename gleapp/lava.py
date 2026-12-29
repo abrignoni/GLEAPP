@@ -50,7 +50,7 @@ from .case import Case
 # The two helpers that decide what a report may say about where a file lived.
 # Shared rather than re-derived: they are the rule, not a formatting detail.
 from .report import (RECORDED_LABEL, _disp_name, _disp_path, _origin_label, _recorded,
-                     _sources, matched_in)
+                     _sources, heic_rows, matched_in)
 
 __all__ = ["export_lava"]
 
@@ -156,7 +156,7 @@ def _heif_to_jpeg(path: Path) -> bytes | None:
     conversion iLEAPP makes before it hands LAVA an HEIC."""
     import io
 
-    # The HEIF decoder is registered by ``imaging``, which ``report`` (imported
+    # The HEIC opener is registered by ``imaging``, which ``report`` (imported
     # above) loads, the same way the HTML report decodes HEIC.
     from PIL import Image, ImageOps
 
@@ -1781,6 +1781,7 @@ def _write_screen_output(case: Case, dest: Path, *, writer: "_Writer",
         ("Media files in the report", f"{writer.media_written:,}"),
         ("Media bytes in the report", f"{writer.media_bytes:,}"),
         ("HEIC/HEIF placed as JPEG", f"{writer.heif_converted:,}"),
+        *heic_rows(case),
         ("Media column holds",
          "GLEAPP thumbnails" if thumbs else "the files themselves"),
     ]

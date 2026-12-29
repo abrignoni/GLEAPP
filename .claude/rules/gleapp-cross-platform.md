@@ -913,8 +913,7 @@ times and turns that coin flip into a certain failure on an affected build.
 ## pillow-heif below 1.2.1 crashes on macOS once OpenCV is loaded
 
 The dev extra floors pillow-heif at 1.2.1. It is there only to write HEIC test fixtures;
-the app decodes with pi-heif, which has no encoder, and the frozen build excludes
-pillow_heif. On macOS, OpenCV's wheels and pillow-heif's both bundle an x265, and every
+the app decodes with heicreader, and the frozen build excludes pillow_heif. On macOS, OpenCV's wheels and pillow-heif's both bundle an x265, and every
 cp312 arm64 wheel of pillow-heif from 0.14.0 through 1.2.0 exports
 `x265::Quant::rdoQuant<N>` as weak definitions (1.2.1 exports none). With `cv2` imported
 first, `DYLD_PRINT_BINDINGS=1` shows pillow-heif's x265 bound to OpenCV's

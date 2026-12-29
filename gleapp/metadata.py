@@ -10,6 +10,7 @@ from typing import Any
 
 from PIL import ExifTags, Image
 
+from . import imaging
 from .videometa import valid_coords
 
 _GPS_IFD = ExifTags.IFD.GPSInfo
@@ -113,10 +114,31 @@ def extract_image(path: str | Path, img: Image.Image | None = None) -> dict[str,
         close = True
     try:
         out["width"], out["height"] = img.size
-        exif = img.getexif()
-        if not exif:
-            return _with_xmp(path, out)
+        _read_exif(img.getexif(), out)
+    finally:
+        if close:
+            img.close()
+    return _with_xmp(path, out)
 
+
+def extract_undecoded_heic(path: str | Path) -> dict[str, Any]:
+    """Capture time, GPS and camera of a HEIC that could not be decoded."""
+    out: dict[str, Any] = {"created_dt": None, "gps_lat": None, "gps_lon": None,
+                           "camera": None}
+    try:
+        exif = imaging.heic_exif(path)
+    # pylint: disable-next=broad-exception-caught
+    except Exception:  # noqa: BLE001 - damaged Exif: the XMP may still have some of it
+        exif = None
+    _read_exif(exif, out)
+    return _with_xmp(path, out)
+
+
+def _read_exif(exif: Image.Exif | None, out: dict[str, Any]) -> None:
+    """Fill ``out`` from an Exif block. What a damaged one held until then stays."""
+    if not exif:
+        return
+    try:
         try:                       # DateTimeOriginal etc. live in the Exif sub-IFD
             exif_ifd = exif.get_ifd(ExifTags.IFD.Exif)
         except Exception:
@@ -152,10 +174,6 @@ def extract_image(path: str | Path, img: Image.Image | None = None) -> dict[str,
                     out["gps_lat"], out["gps_lon"] = coords
     except Exception:
         pass
-    finally:
-        if close:
-            img.close()
-    return _with_xmp(path, out)
 
 
 def _with_xmp(path: str | Path, out: dict[str, Any]) -> dict[str, Any]:

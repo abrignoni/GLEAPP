@@ -20,6 +20,7 @@ from urllib.parse import quote
 from .db import is_uncategorized
 from . import archive, basemaps, categories, exocache, flags, imaging, provenance, staticmap, timeutil, vicdetails  # noqa: F401  (imaging: registers HEIF decoder)
 from .case import Case
+from .pipeline import heic_decoders, heic_undecoded
 
 # overview map size - shared so the clickable overlay in _overview_html always
 # lines up with what _render_report_maps actually asked staticmap.render for
@@ -669,6 +670,19 @@ _HTML_HEAD = """<!doctype html><html class="{blur_cls}"><head><meta charset="utf
 """
 
 
+def heic_rows(case: Case) -> list[tuple[str, str]]:
+    """What drew the case's HEIC photos and how many were not decoded, for the header of
+    the HTML and the LAVA report. Nothing for a case that recorded neither."""
+    out = []
+    drawn, missing = heic_decoders(case), heic_undecoded(case)
+    if drawn:
+        out.append(("HEIC photos decoded by", "; ".join(drawn)))
+    if missing:
+        out.append(("HEIC photos not decoded", f"{missing:,} in the case: the computer that "
+                    "processed them had no HEVC decoder"))
+    return out
+
+
 def _header_html(case: Case, header: dict | None, *, thumbs: bool = True) -> str:
     h = header or {}
     def g(k):
@@ -683,6 +697,7 @@ def _header_html(case: Case, header: dict | None, *, thumbs: bool = True) -> str
             ("Examiner", g("examiner") or html.escape(case.examiner)),
             ("Generated", _fmt_ts(time.time())),
             ("Times shown in", html.escape(timeutil.label(_TZ)))]
+    rows += [(k, html.escape(v)) for k, v in heic_rows(case)]
     if not thumbs:
         rows.append(("Images", "Not included: metadata only. This report holds no image, "
                                "thumbnail or video frame of any file."))
@@ -1128,7 +1143,7 @@ def _fullview_jpeg(case: Case, d: dict, max_px: int = 2000,
     """A downscaled JPEG for click-to-open, or None if nothing works.
 
     Images: the original decoded and capped at max_px. Videos: the middle
-    key frame. HEIC/HEIF work because ``imaging`` registers the decoder.
+    key frame. HEIC/HEIF work through the opener ``imaging`` registers.
     """
     from PIL import Image
     for src in _fullview_candidates(case, d, local):

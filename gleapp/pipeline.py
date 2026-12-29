@@ -28,7 +28,7 @@ from .case import Case, Source
 from .hashing import crypto_hashes, perceptual_hashes
 from .ingest import VIDEO_EXTS, _head, classify, is_document, scan, sniff_kind
 from .media import extract_video_isolated, make_image_thumb
-from .metadata import extract_image
+from .metadata import extract_image, extract_undecoded_heic
 from . import videometa
 
 # process()'s "reason" values, purely to label its audit-log entry so the
@@ -304,6 +304,7 @@ def _process_one_at(thumb_dir, row, local: str, *, force: bool, keyframes: int,
     upd: dict = {}
     kfs: list[tuple[float, str, str | None, list[dict]]] = []
     faces_detected: list[dict] = []
+    heic: str | None = None
     try:
         # A Project VIC import supplies the hashes the exporting tool recorded, and
         # those are trusted rather than recomputed. Which hashes arrive is up to the
@@ -362,9 +363,20 @@ def _process_one_at(thumb_dir, row, local: str, *, force: bool, keyframes: int,
                 upd["kind"] = sniffed
 
         if kind == "image":
-            im = imaging.load_for_processing(decode_path, name=imaging.evidence_name(row))
+            try:
+                im = imaging.load_for_processing(decode_path, name=imaging.evidence_name(row))
+            except imaging.HeicError:
+                # the date, the camera and the place need no decoder
+                upd.update({k: v for k, v in extract_undecoded_heic(decode_path).items()
+                            if v is not None})
+                raise
+            heic = im.info.get("heic")       # None: not a HEIC; a text: only partly read
             try:
                 upd.update(perceptual_hashes(im))
+                if heic and heic.endswith(imaging.STRIPED):
+                    # photos that are mostly stripes look alike, and a stack would hide
+                    # all but one of them
+                    upd.update(ahash=None, phash=None, dhash=None)
                 meta = extract_image(decode_path, im)
                 upd.update({k: v for k, v in meta.items() if v is not None})
                 # "captured" is EXIF/embedded only - never a filesystem time
@@ -419,14 +431,14 @@ def _process_one_at(thumb_dir, row, local: str, *, force: bool, keyframes: int,
                 if screen:
                     upd["faces"] = res.get("faces", 0)
                     upd["skin_ratio"] = res.get("skin_ratio", 0.0)
-        upd["error"] = None
+        upd["error"] = heic or None
         return {"id": fid, "status": "ok", "fields": upd, "keyframes": kfs,
-                "faces_detected": faces_detected}
+                "faces_detected": faces_detected, "heic": heic is not None}
     except Exception as exc:  # noqa: BLE001 - record and continue
         err = imaging.describe_failure(local, exc)
         # the source tool tells us when its own carve was incomplete
         on = (row["orig_name"] if "orig_name" in keys else "") or ""
-        if "_partial" in on or "_embedded_" in on:
+        if ("_partial" in on or "_embedded_" in on) and not isinstance(exc, imaging.NoHevcDecoder):
             err = (f"Incomplete carve by the source tool ({on}) - the embedded "
                    f"media was not fully extracted; recover it from the parent file")
         # Keep whatever this call already derived, the hashes above especially. A
@@ -746,6 +758,25 @@ def _process_videos(case: Case, vids, *, force, keyframes, screen, workers, writ
         list(ex.map(do_chunk, chunks))
 
 
+def heic_waiting(case: Case) -> int:
+    """How many photos named as HEIC a run would try to decode."""
+    names = " OR ".join(f"lower(COALESCE(orig_name, path)) LIKE '%{e}'" for e in imaging.HEIC_EXTS)
+    return case.db.conn.execute(
+        f"SELECT COUNT(*) FROM files WHERE thumb IS NULL AND ({names})").fetchone()[0]
+
+
+def heic_undecoded(case: Case) -> int:
+    """How many HEIC photos no decoder was there for when they were processed."""
+    return case.db.conn.execute("SELECT COUNT(*) FROM files WHERE error = ?",
+                                (imaging.NOT_DECODED,)).fetchone()[0]
+
+
+def heic_decoders(case: Case) -> list[str]:
+    """What drew the HEIC photos of the case, one entry for each system it was processed
+    on. Empty for a case with none, or processed before this was recorded."""
+    return json.loads(case.db.get_meta("heic_decoders") or "[]")
+
+
 def process(
     case: Case,
     *,
@@ -781,14 +812,19 @@ def process(
             traceback.print_exc()
             return None
 
+    # helpers kept from an earlier run may not see a decoder installed since
+    imaging.heicreader.close()
     rows = case.db.iter_files(where)
     stats.discovered = len(rows)
     total = len(rows)
     done = [0]
 
     deferred: list[int] = []
+    heic_drawn = False
 
     def _write(res: dict) -> None:
+        nonlocal heic_drawn
+        heic_drawn = heic_drawn or res.get("heic", False)
         if res["status"] == "defer_video":
             # counted when the video pass writes it
             case.db.update_file(res["id"], **res["fields"])
@@ -860,6 +896,10 @@ def process(
                 _write(fut.result())
     finally:
         cv2.setNumThreads(cv_threads)  # pylint: disable=no-member
+    if heic_drawn:
+        known, now = heic_decoders(case), imaging.heic_decoder()
+        if now not in known:
+            case.db.set_meta("heic_decoders", json.dumps(known + [now]))
     case.db.commit()
     if deferred:
         vids += [case.db.get_file(i) for i in deferred]
