@@ -180,6 +180,10 @@ def _heic(settings: dict, units: list[bytes]) -> bytes:
 
 # ---- the boxes of an MP4 or MOV --------------------------------------------
 
+_FIRST = {b"ftyp", b"styp", b"moov", b"moof", b"mdat", b"sidx", b"wide", b"free", b"skip",
+          b"uuid", b"pnot"}
+
+
 def _boxes(b: bytes) -> list[tuple[bytes, bytes]]:
     """The boxes in ``b``, in order: (kind, content)."""
     out, i = [], 0
@@ -204,7 +208,7 @@ def _index(path: str) -> tuple[bytes, bool]:
                 head = fh.read(16)
                 size, kind = struct.unpack(">I4s", head[:8])
                 skip = 8
-                if at == 0 and kind not in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"):
+                if at == 0 and kind not in _FIRST:
                     return b"", False
                 if size == 1:
                     size, skip = struct.unpack(">Q", head[8:16])[0], 16
@@ -226,21 +230,22 @@ def _position(moov: bytes) -> tuple[int, Image.Transpose | None]:
     """How many degrees to turn the pictures, and the mirroring after that, from the header
     of the first video track (tkhd). The raw mode does not say the turn for every file, and
     OpenCV leaves the mirroring out."""
-    i = 0
     try:
-        while (i := moov.find(b"tkhd", i)) >= 0:
-            q = i + 4 + (52 if moov[i + 4] else 40)
-            a, b, _, c, d = struct.unpack(">5i", moov[q:q + 20])
-            if struct.unpack(">I", moov[q + 36:q + 40])[0]:
-                turn = round(math.degrees(math.atan2(b, a))) % 360
-                flip = None
-                if a * d < b * c:
-                    flip = (Image.Transpose.FLIP_TOP_BOTTOM if turn in (0, 180) else
-                            Image.Transpose.FLIP_LEFT_RIGHT)
-                # a slanted picture is left as it is stored, as OpenCV does
-                return (turn, flip) if turn % 90 == 0 else (0, None)
-            i += 4
-    except (struct.error, IndexError):
+        for kind, track in _boxes(moov):
+            parts = dict(_boxes(track)) if kind == b"trak" else {}
+            if dict(_boxes(parts.get(b"mdia", b""))).get(b"hdlr", b"")[8:12] != b"vide":
+                continue
+            head = parts[b"tkhd"]
+            q = 52 if head[0] else 40
+            a, b, _, c, d = struct.unpack(">5i", head[q:q + 20])
+            turn = round(math.degrees(math.atan2(b, a))) % 360
+            flip = None
+            if a * d < b * c:
+                flip = (Image.Transpose.FLIP_TOP_BOTTOM if turn in (0, 180) else
+                        Image.Transpose.FLIP_LEFT_RIGHT)
+            # a slanted picture is left as it is stored, as OpenCV does
+            return (turn, flip) if turn % 90 == 0 else (0, None)
+    except (struct.error, IndexError, KeyError):
         pass
     return 0, None
 
@@ -378,7 +383,7 @@ def pictures(path: str | Path, count: int) -> dict | None:
         turn = 0 if hevc else int(cap.get(cv2.CAP_PROP_ORIENTATION_META)) % 360
         extra = cap.retrieve(None, int(cap.get(cv2.CAP_PROP_CODEC_EXTRADATA_INDEX)))[1]
         setup = _setup(extra.tobytes(), hevc) if extra is not None else []
-        times, packets, n, end, held = [], {}, 0, 0.0, 0
+        times, places, packets, n, end, held = [], [], {}, 0, 0.0, 0
         while cap.grab():
             n += 1
             end = max(end, cap.get(cv2.CAP_PROP_POS_MSEC) / 1000)
@@ -387,8 +392,12 @@ def pictures(path: str | Path, count: int) -> dict | None:
                     packets[len(times)] = cap.retrieve()[1].tobytes()
                     held += len(packets[len(times)])
                 times.append(cap.get(cv2.CAP_PROP_POS_MSEC) / 1000)
+                places.append(n - 1)
     finally:
         cap.release()
+    if n > 1 and end <= 0 < fps:
+        # a plain H.264 or HEVC stream, as a recorder can export it, holds no times
+        times, end = [x / fps for x in places], (n - 1) / fps
     moov, cut = _index(path)
     joined = _joined(moov)
     if not hevc and (len(times) < 2 or joined):
@@ -404,8 +413,8 @@ def pictures(path: str | Path, count: int) -> dict | None:
     if not times:
         return out
     length = end if n < total * 0.98 or not declared else (total - 1) / fps
-    places = np.linspace(0, length, num=min(count, max(total, n)) or 1).tolist()
-    chosen = nearest([t - times[0] for t in times], places)
+    want = np.linspace(0, length, num=min(count, max(total, n)) or 1).tolist()
+    chosen = nearest([t - times[0] for t in times], want)
     settings = {}
     if hevc:
         for source in (setup, _split(packets[0])):

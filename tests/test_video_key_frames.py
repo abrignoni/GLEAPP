@@ -242,6 +242,42 @@ def test_a_damaged_key_frame_is_counted(tmp_path, monkeypatch):
     assert got["error"].startswith(f"{imaging.NOT_DRAWN}1 of 6. ")
 
 
+@pytest.mark.parametrize("name", ["keys.h264", "keys.h265"])
+def test_a_stream_without_times_counts_its_frames(tmp_path, name):
+    """The clips as plain streams. They hold no frame rate either: FFmpeg takes 25."""
+    path = FIXTURES / name
+    got = media.extract_video(path, tmp_path / "t", count=8)
+    assert [ts for ts, _n, _im in got["frames"]] == pytest.approx([i * 10 / 25 for i in range(8)])
+    assert [_second(im) for _t, _n, im in got["frames"]] == list(range(8)) and got["error"] == ""
+    # the same times as when OpenCV decodes it
+    old = media.extract_keyframes(path, tmp_path / "t", count=8)
+    assert all(_second(im) == int(ts * 2.5 + .001) for ts, _n, im in old)
+
+
+@BOTH
+def test_only_the_video_track_turns_the_pictures(tmp_path, codec):
+    """A track of titles with a size of its own can come before the video."""
+    data = _clip(codec)
+    at = data.index(b"moov") - 4
+    size = struct.unpack(">I", data[at:at + 4])[0]
+    first = data.index(b"trak") - 4
+    video = data[first:first + struct.unpack(">I", data[first:first + 4])[0]]
+    titles = bytearray(video.replace(b"vide", b"text"))
+    m = titles.index(b"tkhd") + 44
+    titles[m:m + 20] = struct.pack(">5i", 0, 1 << 16, 0, -1 << 16, 0)
+    moov = struct.pack(">I", size + len(titles)) + data[at + 4:first] + titles + data[first:at + size]
+    index = keyframes._index(str(_write(tmp_path, data[:at] + moov)))  # pylint: disable=protected-access
+    assert keyframes._position(index[0]) == (0, None)  # pylint: disable=protected-access
+    assert index[1] is False
+
+
+@pytest.mark.parametrize("first", [b"uuid", b"styp"])
+def test_a_cut_is_seen_behind_any_first_box(tmp_path, first):
+    data = struct.pack(">I4s", 24, first) + bytes(16) + _clip("hevc")
+    assert not keyframes.cut_short(_write(tmp_path, data))
+    assert keyframes.cut_short(_write(tmp_path, data[:-100]))
+
+
 def test_other_videos_are_decoded_by_opencv(tmp_path):
     assert keyframes.pictures(FIXTURES / "flash.flv", 4) is None
     got = media.extract_video(FIXTURES / "flash.flv", tmp_path / "t", count=4)
