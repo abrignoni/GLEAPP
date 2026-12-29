@@ -200,7 +200,7 @@ def extract_video(path: str | Path, thumb_dir: Path, *, count: int) -> dict:
     for i, (ts, pil) in enumerate(got["frames"]):
         name = _thumb_name(str(path), f"#kf{i}")
         thumb = pil.copy()
-        thumb.thumbnail(THUMB_SIZE, Image.LANCZOS)
+        thumb.thumbnail(THUMB_SIZE, Image.LANCZOS)  # pylint: disable=no-member
         thumb.save(thumb_dir / name, "JPEG", quality=82)
         frames.append((ts, name, pil))
     return {"info": got["info"], "frames": frames, "error": keyframes.trouble(got)}
