@@ -239,7 +239,7 @@ def test_a_damaged_key_frame_is_counted(tmp_path, monkeypatch):
     monkeypatch.setattr(heicreader, "to_pil", some)
     got = media.extract_video(_write(tmp_path, _clip("hevc")), tmp_path / "t", count=6)
     assert [round(ts) for ts, _n, _im in got["frames"]] == [0, 3, 5, 6, 7]
-    assert got["error"] == f"{imaging.DAMAGED_VIDEO}5 of 6 key frames could be drawn."
+    assert got["error"].startswith(f"{imaging.NOT_DRAWN}1 of 6. ")
 
 
 def test_other_videos_are_decoded_by_opencv(tmp_path):
@@ -251,7 +251,7 @@ def test_other_videos_are_decoded_by_opencv(tmp_path):
 def test_a_slow_drive_gets_time_for_a_large_video(tmp_path, monkeypatch):
     path = _write(tmp_path, b"")
     monkeypatch.setattr(media.os.path, "getsize", lambda _p: 8_000_000_000)
-    assert media._reading_time([path, path]) == 800  # pylint: disable=protected-access
+    assert media._reading_time([path, path]) == 1600  # pylint: disable=protected-access
 
 
 # ---- in a case --------------------------------------------------------------
@@ -312,6 +312,23 @@ def test_a_video_nothing_could_decode_never_looks_examined(tmp_path, monkeypatch
         assert process(case, workers=1, screen=False).errors == 0
         assert undecoded(case) == (0, 0)
         assert all(r["thumb"] and r["error"] is None for r in case.db.iter_files())
+    finally:
+        case.close()
+
+
+def test_a_video_the_decoder_refuses_is_not_called_damaged(tmp_path, monkeypatch):
+    """It can be whole and of a kind the decoder does not support."""
+    def refuse(_data):
+        raise heicreader.HeicReaderError("not supported")
+    monkeypatch.setattr(heicreader, "to_pil", refuse)
+    _here(monkeypatch)
+    case = _case(tmp_path, v=_clip("hevc"))
+    try:
+        assert process(case, workers=1, screen=False).errors == 1
+        error = next(iter(case.db.iter_files()))["error"]
+        assert error.startswith(f"{imaging.NOT_DRAWN}6 of 6. ") and "Damaged" not in error
+        page, errors = _reports(case, tmp_path)
+        assert page.count(error) == 1 and errors["v.mp4"] == error
     finally:
         case.close()
 

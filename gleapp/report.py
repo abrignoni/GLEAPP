@@ -1289,7 +1289,8 @@ def _card_html(case: Case, d: dict, keys: list[str], thumb_root: Path,
                          f"<span class='v'>{shown}</span></div>")
     note = d.get("error") or ""
     if "error" not in keys and note.startswith(
-            (imaging.NOT_DECODED, imaging.PARTLY_READ, imaging.DAMAGED_VIDEO)):
+            (imaging.NOT_DECODED, imaging.PARTLY_READ, imaging.DAMAGED_VIDEO,
+             imaging.NOT_DRAWN)):
         parts.append(f"<div class='f'><span class='k'>Picture</span>"
                      f"<span class='v'>{html.escape(note)}</span></div>")
     if (damage := d.get("heic_damage")) and damage != note:

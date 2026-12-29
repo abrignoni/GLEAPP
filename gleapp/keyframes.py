@@ -451,14 +451,14 @@ def trouble(got: dict) -> str:
     """What goes in the error column: why a video was not, or not wholly, looked at. Empty
     for a complete file without frames: the caller says which kind that is."""
     drawn, asked = len(got["frames"]), got["asked"]
-    said = []
+    cut = left = ""
     if got["cut"]:
-        said.append("the file is cut short" + (
+        cut = ("the file is cut short" + (
             f", about {got['packets']} of {got['declared']} frames are in it."
             if got["packets"] < got["declared"] else "."))
     if got["no_decoder"]:
-        return " ".join([imaging.NOT_DECODED] + [x[0].upper() + x[1:] for x in said])
+        return f"{imaging.NOT_DECODED} {cut[:1].upper()}{cut[1:]}".strip()
     if drawn < asked:
-        said.append(f"{drawn} of {asked} key frames could be drawn." if drawn else
-                    "no key frame could be drawn.")
-    return imaging.DAMAGED_VIDEO + " ".join(said) if said else ""
+        left = (f"{imaging.NOT_DRAWN}{asked - drawn} of {asked}. The decoder of the computer that "
+                "processed it could not read them: they are damaged, or of a kind it does not support.")
+    return f"{imaging.DAMAGED_VIDEO}{cut} {left}".strip() if cut else left

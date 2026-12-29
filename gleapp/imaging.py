@@ -34,8 +34,10 @@ Image.MAX_IMAGE_PIXELS = 400_000_000
 NOT_DECODED = "Not decoded: the computer that processed it had no HEVC decoder."
 # How the error of a photo that was only partly read starts. It has a thumbnail.
 PARTLY_READ = "Damaged photo: "
-# The same for a video. It has pictures unless the text says that none could be drawn.
+# The same for a video that is cut short. It can have pictures, and none when a text follows.
 DAMAGED_VIDEO = "Damaged video: "
+# Key frames the decoder refused. It does not say whether they are damaged or not supported.
+NOT_DRAWN = "Key frames not drawn: "
 STRIPED = "The missing parts are striped."
 HEIC_EXTS = (".heic", ".heif", ".hif")
 

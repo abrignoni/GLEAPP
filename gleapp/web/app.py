@@ -830,7 +830,7 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
                   f"'{archive.PLACEHOLDER_ERROR}%' "
                   # a photo or video that was partly read has its picture; the note stays
                   f"AND NOT (thumb IS NOT NULL AND (error LIKE '{imaging.PARTLY_READ}%' "
-                  f"OR error LIKE '{imaging.DAMAGED_VIDEO}%'))")
+                  f"OR error LIKE '{imaging.DAMAGED_VIDEO}%' OR error LIKE '{imaging.NOT_DRAWN}%'))")
 
     @app.post("/api/reprocess-errors")
     def reprocess_errors():

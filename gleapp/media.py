@@ -63,15 +63,15 @@ def _frame_to_pil(frame: np.ndarray) -> Image.Image:
 
 
 def _reading_time(paths: list) -> int:
-    """Seconds to allow on top of a timeout: a video is read from start to end, and a slow
-    drive gives about 20 MB a second."""
+    """Seconds to allow on top of a timeout: a video is read from start to end, a
+    long one twice, and a slow drive gives about 20 MB a second."""
     size = 0
     for p in paths:
         try:
             size += os.path.getsize(p)
         except OSError:
             pass
-    return size // 20_000_000
+    return size // 10_000_000
 
 
 def extract_video_isolated(path: str | Path, thumb_dir: Path, *,
