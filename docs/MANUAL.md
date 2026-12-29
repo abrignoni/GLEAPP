@@ -1512,7 +1512,7 @@ the MD5, VIC MediaID, size and other metadata:
 | *Truncated MP4* | The file ends inside one of its MP4 boxes, which the message names: the box declares more bytes than the file has left, so the rest of the file is missing. |
 | *Proprietary app-asset container* | An app's own texture/filter format (e.g. AR make-up filters), not a standard image. |
 | *Snapchat streamed-video fragment* / *fragmented-MP4 init segment* / *MP4 media data with no header* | A segmented download split across many files; no single file is a playable clip. GLEAPP joins ExoPlayer cache pieces itself (see above); other segmented caches are not joined. |
-| *Not decoded: this computer has no HEVC decoder.* | The computer that processed the HEIC photo has nothing to decode it with, which says nothing about the photo. Date, camera and place are still read. With a decoder installed (see section 13), a new run or **Retry failed files** fills these photos in. |
+| *Not decoded: the computer that processed it had no HEVC decoder.* | There was nothing to decode the HEIC photo with, which says nothing about the photo. Date, camera and place are still read. With a decoder installed (see section 13), a new run or **Retry failed files** fills these photos in. |
 | *Damaged photo: 40 of 48 parts could be read. The missing parts are striped.* | Part of a HEIC is damaged or missing. The thumbnail shows what could be read, with gray stripes over the rest. It is left out of visual stacks and near-duplicate clusters. |
 | *Audio-frame fragment* / *gzip-compressed web-cache data* | Not an image or video at all, despite the extension. |
 
