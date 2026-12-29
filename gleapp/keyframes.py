@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import bisect
 import io
+import math
 import mmap
 import os
 import struct
@@ -231,13 +232,13 @@ def _position(moov: bytes) -> tuple[int, Image.Transpose | None]:
             q = i + 4 + (52 if moov[i + 4] else 40)
             a, b, _, c, d = struct.unpack(">5i", moov[q:q + 20])
             if struct.unpack(">I", moov[q + 36:q + 40])[0]:
-                sign = ((a > 0) - (a < 0), (b > 0) - (b < 0))
-                turn = {(0, 1): 90, (-1, 0): 180, (0, -1): 270}.get(sign, 0)
+                turn = round(math.degrees(math.atan2(b, a))) % 360
                 flip = None
                 if a * d < b * c:
                     flip = (Image.Transpose.FLIP_TOP_BOTTOM if turn in (0, 180) else
                             Image.Transpose.FLIP_LEFT_RIGHT)
-                return turn, flip
+                # a slanted picture is left as it is stored, as OpenCV does
+                return (turn, flip) if turn % 90 == 0 else (0, None)
             i += 4
     except (struct.error, IndexError):
         pass
@@ -393,7 +394,7 @@ def pictures(path: str | Path, count: int) -> dict | None:
     if not hevc and (len(times) < 2 or joined):
         return None
     known, flip = _position(moov)
-    turn = known or turn
+    turn = known or (turn if turn % 90 == 0 else 0)
     if turn in (90, 270):
         w, h = h, w
     declared = total / fps if fps > 0 and total > 0 else None
@@ -453,7 +454,7 @@ def trouble(got: dict) -> str:
     said = []
     if got["cut"]:
         said.append("the file is cut short" + (
-            f", {got['packets']} of {got['declared']} frames are in it."
+            f", about {got['packets']} of {got['declared']} frames are in it."
             if got["packets"] < got["declared"] else "."))
     if got["no_decoder"]:
         return " ".join([imaging.NOT_DECODED] + [x[0].upper() + x[1:] for x in said])

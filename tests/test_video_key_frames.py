@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import math
 import sqlite3
 import struct
 from pathlib import Path
@@ -132,6 +133,20 @@ def test_a_turned_video_is_upright(tmp_path, codec, turn, matrix, top):
 
 
 @BOTH
+@pytest.mark.parametrize("degrees, size", [(45, (128, 96)), (30, (128, 96)), (89.8, (96, 128))])
+def test_a_slanted_video_keeps_its_pictures(tmp_path, codec, degrees, size):
+    """An editor can store any angle. Only the quarter turns are applied, as OpenCV does."""
+    data = bytearray(_clip(codec))
+    at = data.index(b"tkhd") + 44
+    c, s = (round(f(math.radians(degrees)) * 65536) for f in (math.cos, math.sin))
+    data[at:at + 20] = struct.pack(">5i", c, s, 0, -s, c)
+    path = _write(tmp_path, bytes(data))
+    got = media.extract_video(path, tmp_path / "t", count=3)
+    assert len(got["frames"]) == 3 and got["frames"][0][2].size == size and got["error"] == ""
+    assert media.extract_keyframes(path, tmp_path / "t", count=1)[0][2].size == size
+
+
+@BOTH
 @pytest.mark.parametrize("matrix, corner", [
     ((-1, 0, 0, 1), "lower right"), ((1, 0, 0, -1), "upper left"),
     ((0, 1, 1, 0), "upper right"), ((0, -1, -1, 0), "lower left")])
@@ -194,7 +209,7 @@ def test_a_cut_video_is_named_as_cut(tmp_path, codec):
     whole = media.extract_video(_write(tmp_path, data), tmp_path / "t", count=6)
     assert whole["error"] == "" and len(whole["frames"]) == 6
     got = media.extract_video(_write(tmp_path, data[:len(data) * 3 // 4]), tmp_path / "t", count=6)
-    assert got["error"].startswith(f"{imaging.DAMAGED_VIDEO}the file is cut short, ")
+    assert got["error"].startswith(f"{imaging.DAMAGED_VIDEO}the file is cut short, about ")
     assert got["error"].endswith(" of 80 frames are in it.")
     assert [_second(im) for _t, _n, im in got["frames"]] == [
         round(t) for t, _n, _im in got["frames"]], "no picture under a time that is not in the file"
@@ -309,7 +324,7 @@ def test_a_cut_video_without_a_decoder_says_both(tmp_path, monkeypatch):
     try:
         assert process(case, workers=1, screen=False).errors == 1
         error = next(iter(case.db.iter_files()))["error"]
-        assert error.startswith(f"{imaging.NOT_DECODED} The file is cut short, ")
+        assert error.startswith(f"{imaging.NOT_DECODED} The file is cut short, about ")
         assert undecoded(case) == (0, 1)
         page, errors = _reports(case, tmp_path)
         assert page.count(error) == 1 and errors["cut.mp4"] == error
