@@ -14,6 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import heicreader
 import pytest
 from PIL import Image
 
@@ -1252,6 +1253,7 @@ def test_a_category_whose_artifacts_are_all_empty_is_not_in_the_manifest(tmp_pat
     assert "GLEAPP Duplicates" not in groups and "GLEAPP Hash Sets" not in groups
 
 
+@pytest.mark.skipif(not heicreader.available(), reason="this computer has no HEVC decoder")
 def test_heic_is_placed_as_a_jpeg_lava_can_show(tmp_path):
     """LAVA's viewer is Chromium, which cannot decode HEIC, so an HEIC original came
     out as a blank media cell. It is converted to JPEG, found by its bytes so an
@@ -1259,11 +1261,12 @@ def test_heic_is_placed_as_a_jpeg_lava_can_show(tmp_path):
     file that only claims the name is placed as it is."""
     import pillow_heif
 
-    pillow_heif.register_heif_opener()
     ev = tmp_path / "heic_ev"
     ev.mkdir()
-    Image.new("RGB", (64, 48), (200, 30, 30)).save(ev / "IMG_0001.HEIC", format="HEIF")
-    Image.new("RGB", (48, 64), (30, 30, 200)).save(ev / "no_extension", format="HEIF")
+    (pillow_heif.from_pillow(Image.new("RGB", (64, 48), (200, 30, 30)))
+     .save(ev / "IMG_0001.HEIC"))
+    (pillow_heif.from_pillow(Image.new("RGB", (48, 64), (30, 30, 200)))
+     .save(ev / "no_extension"))
     Image.new("RGB", (40, 40), (30, 200, 30)).save(ev / "plain.jpg")
     c = open_case(tmp_path / "hcase", create=True, examiner="t")
     try:

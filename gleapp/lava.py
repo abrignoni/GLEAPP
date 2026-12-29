@@ -44,13 +44,13 @@ from collections import OrderedDict
 from contextlib import suppress
 from pathlib import Path
 
-from . import (__version__, archive, basemaps, categories, exocache, hashstore, provenance, stash,
-               staticmap, timeutil, vicdetails)
+from . import (__version__, archive, basemaps, categories, exocache, hashstore, imaging,
+               provenance, stash, staticmap, timeutil, vicdetails)
 from .case import Case
 # The two helpers that decide what a report may say about where a file lived.
 # Shared rather than re-derived: they are the rule, not a formatting detail.
 from .report import (RECORDED_LABEL, _disp_name, _disp_path, _origin_label, _recorded,
-                     _sources, matched_in)
+                     _sources, heic_rows, matched_in)
 
 __all__ = ["export_lava"]
 
@@ -112,11 +112,6 @@ def _mime_for(path: Path) -> str:
     return _MIME.get(path.suffix.lower(), "application/octet-stream")
 
 
-# The ISO base media brands of an HEIC/HEIF still image. AVIF ("avif", "avis") is
-# left out on purpose: LAVA's viewer is Chromium, which shows AVIF but not HEIC.
-_HEIF_BRANDS = {b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1"}
-
-
 # Leading bytes of the image formats LAVA's viewer displays, for a file whose
 # extension does not say what it is.
 _MAGIC = ((b"\xff\xd8\xff", ".jpg"), (b"\x89PNG\r\n\x1a\n", ".png"),
@@ -139,35 +134,25 @@ def _sniff_suffix(path: Path) -> str | None:
     return None
 
 
-def _is_heif(path: Path) -> bool:
-    """Whether a file is HEIC/HEIF, decided by its bytes, not its name: a Project VIC
-    or extraction file often has no extension at all."""
-    try:
-        with open(path, "rb") as fh:
-            head = fh.read(12)
-    except OSError:
-        return False
-    return len(head) == 12 and head[4:8] == b"ftyp" and head[8:12] in _HEIF_BRANDS
-
-
-def _heif_to_jpeg(path: Path) -> bytes | None:
-    """The image as a JPEG LAVA can show, upright per its EXIF orientation, or None
-    if it cannot be decoded (the original is then placed as it is). The same
-    conversion iLEAPP makes before it hands LAVA an HEIC."""
+def _heif_to_jpeg(path: Path) -> tuple[bytes, str] | None:
+    """The image as a JPEG LAVA can show, upright per its EXIF orientation, and a note
+    when it is damaged, or None if it cannot be decoded (the original is then placed as
+    it is). The same conversion iLEAPP makes before it hands LAVA an HEIC."""
     import io
 
-    # The HEIF decoder is registered by ``imaging``, which ``report`` (imported
+    # The HEIC opener is registered by ``imaging``, which ``report`` (imported
     # above) loads, the same way the HTML report decodes HEIC.
     from PIL import Image, ImageOps
 
     try:
         with Image.open(path) as im:
+            damage = im.info.get("heic") or ""
             im = ImageOps.exif_transpose(im)
             out = io.BytesIO()
             im.convert("RGB").save(out, format="JPEG", quality=90)
     except (OSError, ValueError, SyntaxError):
         return None
-    return out.getvalue()
+    return out.getvalue(), damage
 
 
 def _epoch(value) -> int | None:
@@ -213,6 +198,7 @@ class _Writer:
         self.media_bytes = 0
         # HEIC/HEIF files put in the report as a JPEG, since LAVA cannot show them
         self.heif_converted = 0
+        self.heif_damage: dict[str, str] = {}      # media id: what could not be read of it
         # (name, sha256) of the basemap any location maps were drawn on, and the
         # tile cache and record the overview reuses so its tiles are decoded once
         self.basemap: tuple[str, str] = ("", "")
@@ -304,9 +290,12 @@ class _Writer:
         local = Path(local)
         if not local.is_file():
             return False
-        if _is_heif(local):
-            jpeg = _heif_to_jpeg(local)
-            if jpeg is not None:
+        # by its bytes, since a Project VIC or extraction file often has no extension;
+        # AVIF is left out on purpose, LAVA's viewer shows it
+        if imaging.is_heic(local):
+            made = _heif_to_jpeg(local)
+            if made is not None:
+                jpeg, self.heif_damage[media_id] = made
                 self.heif_converted += 1
                 return self.add_bytes(media_id, jpeg, ".jpg", source_path=source_path,
                                       created_at=created_at, updated_at=updated_at)
@@ -660,6 +649,13 @@ def _stage_location_maps(case: Case, writer: "_Writer", rows: list[dict], *,
 
 # ---- the artifacts ---------------------------------------------------------
 
+def _row_error(row: dict, damage: str) -> str:
+    """The row's error, and what was found damaged when its JPEG was made for this report:
+    the case does not know it when it was processed without a decoder."""
+    error = row.get("error") or ""
+    return error if not damage or damage in error else f"{error} In this report: {damage}".strip()
+
+
 def _artifact_media_files(writer: "_Writer", rows: list[dict], media: dict[int, str],
                           unavailable: dict[int, str], *, thumbs: bool) -> None:
     name = "Media Files"
@@ -699,7 +695,8 @@ def _artifact_media_files(writer: "_Writer", rows: list[dict], media: dict[int, 
             row.get("hashset_hit") or "", row.get("hashset_kind") or "",
             row.get("stack_id"), row.get("vstack_id"), row.get("cluster_id"),
             row.get("triage") or "",
-            row.get("error") or unavailable.get(row["id"], ""),
+            _row_error(row, writer.heif_damage.get(media.get(row["id"], ""), ""))
+            or unavailable.get(row["id"], ""),
             cc.get("c2pa_credentials", ""), cc.get("c2pa_ai", ""),
         ])
     writer.add_artifact(
@@ -1781,6 +1778,7 @@ def _write_screen_output(case: Case, dest: Path, *, writer: "_Writer",
         ("Media files in the report", f"{writer.media_written:,}"),
         ("Media bytes in the report", f"{writer.media_bytes:,}"),
         ("HEIC/HEIF placed as JPEG", f"{writer.heif_converted:,}"),
+        *heic_rows(case, writer.heif_converted > 0),
         ("Media column holds",
          "GLEAPP thumbnails" if thumbs else "the files themselves"),
     ]

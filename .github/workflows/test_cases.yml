@@ -67,9 +67,17 @@ jobs:
           python -m pip install -r requirements.txt
           # the dev extra, not a second hand-written list: it carries pytest, pytest-xdist,
           # piexif and pillow-heif, and the HEIC test fixture is written with pillow-heif's encoder,
-          # which pi-heif leaves out. Nothing here reaches a build; packaging/gleapp.spec
+          # which GLEAPP does not carry. Nothing here reaches a build; packaging/gleapp.spec
           # excludes pillow_heif and refuses any build that bundles a GPL codec.
           python -m pip install -e ".[dev]"
+
+      # The runner has no HEVC decoder, and without one the tests that decode a real HEIC
+      # skip. Windows runs the suite without a decoder, so both cases are covered.
+      - name: A decoder for the HEIC tests
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libheif1 libheif-plugin-libde265
+          python -c "import heicreader, sys; sys.exit(not heicreader.available())"
 
       # Four processes, one per core of the runner. loadfile keeps each test file in one
       # process, so its tests still run in order and share their module's fixtures.

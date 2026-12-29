@@ -48,7 +48,7 @@ jobs:
           python -m pip install -r requirements.txt
           # the dev extra, not a second hand-written list: it carries pytest, pytest-xdist,
           # piexif and pillow-heif, and the HEIC test fixture is written with pillow-heif's encoder,
-          # which pi-heif leaves out. Nothing here reaches a build; packaging/gleapp.spec
+          # which GLEAPP does not carry. Nothing here reaches a build; packaging/gleapp.spec
           # excludes pillow_heif and refuses any build that bundles a GPL codec.
           python -m pip install -e ".[dev]"
 

@@ -23,11 +23,10 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 try:
-    # pillow-heif, not pi-heif: this tool WRITES a .heic fixture, and encoding
-    # needs the x265 encoder pi-heif leaves out. Development only; nothing here
-    # is packaged, so the GPL encoder stays out of the shipped build.
+    # This tool WRITES a .heic fixture, which needs an encoder. Development only;
+    # nothing here is packaged, so the GPL encoder stays out of the shipped build.
+    # Its Pillow opener is not registered: it would answer for GLEAPP's own in a test.
     import pillow_heif
-    pillow_heif.register_heif_opener()
     HAVE_HEIF = True
 except Exception:
     HAVE_HEIF = False
@@ -210,7 +209,9 @@ def build(out: str) -> None:
 
     # ---- HEIC -----------------------------------------------------
     if HAVE_HEIF:
-        save_img(_photo(108), "heic/iphone_photo.heic", "HEIF", quality=80)
+        (root / "heic").mkdir(parents=True, exist_ok=True)
+        pillow_heif.from_pillow(Image.fromarray(_photo(108))).save(
+            root / "heic/iphone_photo.heic", quality=80)
         add("heic/iphone_photo.heic", kind="image",
             expect={"thumb": True, "phash": True, "needs_transcode": True})
 

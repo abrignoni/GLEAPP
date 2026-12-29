@@ -1196,7 +1196,11 @@ gleapp stash --clear</code></pre>
 <p>Beyond ordinary JPEG/PNG/GIF/WebP/BMP/TIFF and video, GLEAPP decodes:</p>
 <ul>
   <li><strong>HEIC / HEIF</strong> (iPhone photos) and <strong>TIFF / DNG</strong>:
-  transcoded to JPEG for display.</li>
+  transcoded to JPEG for display. HEIC is decoded by the computer: macOS can, Windows
+  needs the HEIF Image Extension and the HEVC Video Extensions from the Microsoft Store,
+  and Linux needs libheif with HEVC support. Without one, GLEAPP says before a run
+  what to install, and the photos are listed with their date, camera and place but no
+  picture. Reports name the decoder that drew them.</li>
   <li><strong>EMF</strong> (Windows Enhanced Metafile): drawn to a picture for the
   thumbnail and the viewer. Drawing one needs Windows; on macOS and Linux an EMF is
   listed with the error <em>EMF metafile - can only be rendered on Windows</em>.</li>
@@ -1362,7 +1366,8 @@ metadata:</p>
   <tr><td><em>Truncated MP4</em></td><td>The file ends inside one of its MP4 boxes, which the message names: the box declares more bytes than the file has left, so the rest of the file is missing.</td></tr>
   <tr><td><em>Proprietary app-asset container</em></td><td>An app's own texture/filter format (e.g. AR make-up filters), not a standard image.</td></tr>
   <tr><td><em>Snapchat streamed-video fragment</em> / <em>fragmented-MP4 init segment</em> / <em>MP4 media data with no header</em></td><td>A segmented download split across many files; no single file is a playable clip. GLEAPP joins ExoPlayer cache pieces itself (see above); other segmented caches are not joined.</td></tr>
-  <tr><td><em>Malformed HEIC/HEIF - declared and decoded image sizes disagree</em></td><td>The file is malformed: the image size it declares and the size it decodes to differ.</td></tr>
+  <tr><td><em>Not decoded: the computer that processed it had no HEVC decoder.</em></td><td>There was nothing to decode the HEIC photo with, which says nothing about the photo. Date, camera and place are still read. With a decoder installed (see section 13), a new run or <strong>Retry failed files</strong> fills these photos in.</td></tr>
+  <tr><td><em>Damaged photo: 40 of 48 parts could be read. The missing parts are striped.</em></td><td>Part of a HEIC is damaged or missing. The thumbnail shows what could be read, with gray stripes over the rest. It is left out of visual stacks and near-duplicate clusters.</td></tr>
   <tr><td><em>Audio-frame fragment</em> / <em>gzip-compressed web-cache data</em></td><td>Not an image or video at all, despite the extension.</td></tr>
 </table>
 <p>A video that holds both its MP4 header (<code>moov</code>) and its media data
@@ -1915,7 +1920,7 @@ This product includes software developed by SecureAuth Corporation
 <table>
   <tr><td><strong>Python</strong></td><td>the runtime: Python Software Foundation (PSF license)</td></tr>
   <tr><td><strong>Pillow</strong></td><td>image decode/encode, thumbnails, EXIF: Jeffrey&nbsp;A.&nbsp;Clark &amp; contributors, a fork of PIL by Fredrik&nbsp;Lundh (HPND)</td></tr>
-  <tr><td><strong>pi-heif</strong> + <strong>libheif</strong></td><td>HEIC / HEIF decoding: Alexander&nbsp;Piskun; libheif by Dirk&nbsp;Farin / struktur&nbsp;AG (BSD-3 source; LGPL-3 wheels: libheif, libde265)</td></tr>
+  <tr><td><strong>heicreader</strong></td><td>HEIC / HEIF decoding, through the decoder of the computer: Alexis&nbsp;Brignoni (MIT; its own notices list the code its helper program is built from)</td></tr>
   <tr><td><strong>OpenCV</strong> (opencv-python-headless)</td><td>video decode &amp; key frames, color-space ops, DNN inference: OpenCV team; wheels by Olli-Pekka&nbsp;Heinisuo (Apache-2.0; the wheels bundle FFmpeg, LGPL-2.1 on Windows and GPL on macOS, so the macOS build takes OpenCV from conda-forge with FFmpeg pinned to its LGPL build)</td></tr>
   <tr><td><strong>NumPy</strong></td><td>array math behind hashing and screening: NumPy developers (BSD-3)</td></tr>
   <tr><td><strong>ImageHash</strong></td><td>aHash / pHash / dHash perceptual hashes, the basis of <em>find similar</em>, visual-duplicate stacking and near-duplicate clustering: Johannes&nbsp;Buchner (BSD-2)</td></tr>
@@ -1938,7 +1943,7 @@ This product includes software developed by SecureAuth Corporation
   <tr><td><strong>WebView2 SDK assemblies</strong></td><td>bundled by pywebview and byte-identical to NuGet Microsoft.Web.WebView2&nbsp;1.0.3856.49: Microsoft (BSD-3-Clause; the text is carried in the notices)</td></tr>
   <tr><td><strong>PyInstaller</strong></td><td>building <code>GLEAPP.exe</code>: the PyInstaller Development Team (GPL-2.0 with bootloader exception)</td></tr>
   <tr><td><strong>pytest</strong>, <strong>piexif</strong></td><td>development and tests only, not shipped: Holger&nbsp;Krekel &amp; pytest-dev; hMatoba (MIT)</td></tr>
-  <tr><td><strong>pillow-heif</strong></td><td>development only, not shipped: writes the HEIC test fixture, which needs the x265 encoder pi-heif leaves out: Alexander&nbsp;Piskun (BSD-3 source; GPLv2 wheels)</td></tr>
+  <tr><td><strong>pillow-heif</strong></td><td>development only, not shipped: writes the HEIC test fixture: Alexander&nbsp;Piskun (BSD-3 source; GPLv2 wheels)</td></tr>
 </table>
 <p>The web UI is hand-written vanilla JavaScript and CSS: no front-end framework,
 no bundler, no web fonts, nothing loaded from a CDN.</p>

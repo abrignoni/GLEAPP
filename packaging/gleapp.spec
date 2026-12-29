@@ -39,7 +39,7 @@ if sys.platform == "win32":
     hiddenimports.append("clr")
 
 # Bundle libraries that ship data / native bits PyInstaller can't infer.
-for mod in ("webview", "cv2", "imagehash", "PIL", "pi_heif",
+for mod in ("webview", "cv2", "imagehash", "PIL",
             "texture2ddecoder", "liblzfse", "zstandard", "clr_loader", "pythonnet",
             # 7-Zip reading: py7zr plus its native codec extensions
             "py7zr", "pyppmd", "pybcj", "inflate64", "brotli", "Cryptodome",
@@ -56,6 +56,15 @@ for mod in ("webview", "cv2", "imagehash", "PIL", "pi_heif",
         hiddenimports += h
     except Exception as exc:            # module not installed on this platform
         print(f"[gleapp.spec] skip collect_all({mod}): {exc}")
+
+# The helper program of heicreader, which asks the computer to decode HEIC. heicreader
+# looks for it in heicreader/bin beside its own package, in a frozen build too.
+import heicreader                                            # noqa: E402
+
+_heic_helper = heicreader.binary_path()
+if _heic_helper is None:
+    raise SystemExit("build refused: the installed heicreader has no helper for this platform")
+binaries.append((str(_heic_helper), "heicreader/bin"))
 
 datas += collect_data_files("scipy", includes=["**/*.dll", "**/*.pyd"])
 datas += collect_data_files("tzdata")   # IANA tz database for zoneinfo on Windows
@@ -79,8 +88,8 @@ a = Analysis(
     hookspath=[],
     runtime_hooks=[],
     excludes=["tkinter", "matplotlib", "pytest", "PyInstaller",
-              # dev-only, and its wheels carry the GPLv2 x265 encoder: the
-              # fallback import in gleapp/imaging.py must not drag it in here
+              # dev-only (it writes the HEIC test fixtures), and its wheels carry the
+              # GPLv2 x265 encoder
               "pillow_heif"],
     cipher=block_cipher,
     noarchive=False,

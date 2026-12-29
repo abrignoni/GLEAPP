@@ -20,6 +20,7 @@ from urllib.parse import quote
 from .db import is_uncategorized
 from . import archive, basemaps, categories, exocache, flags, imaging, provenance, staticmap, timeutil, vicdetails  # noqa: F401  (imaging: registers HEIF decoder)
 from .case import Case
+from .pipeline import heic_decoders, heic_undecoded
 
 # overview map size - shared so the clickable overlay in _overview_html always
 # lines up with what _render_report_maps actually asked staticmap.render for
@@ -669,7 +670,24 @@ _HTML_HEAD = """<!doctype html><html class="{blur_cls}"><head><meta charset="utf
 """
 
 
-def _header_html(case: Case, header: dict | None, *, thumbs: bool = True) -> str:
+def heic_rows(case: Case, converted: bool) -> list[tuple[str, str]]:
+    """For the header of the HTML and the LAVA report: what drew the case's HEIC photos,
+    how many were not decoded, and, with ``converted``, what made the JPEGs of HEIC photos
+    this report holds. The report may be written on another computer than the case."""
+    out = []
+    drawn, missing = heic_decoders(case), heic_undecoded(case)
+    if drawn:
+        out.append(("HEIC photos decoded in processing by", "; ".join(drawn)))
+    if missing:
+        out.append(("HEIC photos not decoded in processing", f"{missing:,} in the case: the computer that "
+                    "processed them had no HEVC decoder"))
+    if converted:
+        out.append(("HEIC photos converted for this report by", imaging.heic_decoder()))
+    return out
+
+
+def _header_html(case: Case, header: dict | None, *, thumbs: bool = True,
+                 converted: bool = False) -> str:
     h = header or {}
     def g(k):
         return html.escape(str(h.get(k) or "")).replace("\n", "<br>")
@@ -683,6 +701,7 @@ def _header_html(case: Case, header: dict | None, *, thumbs: bool = True) -> str
             ("Examiner", g("examiner") or html.escape(case.examiner)),
             ("Generated", _fmt_ts(time.time())),
             ("Times shown in", html.escape(timeutil.label(_TZ)))]
+    rows += [(k, html.escape(v)) for k, v in heic_rows(case, converted)]
     if not thumbs:
         rows.append(("Images", "Not included: metadata only. This report holds no image, "
                                "thumbnail or video frame of any file."))
@@ -1128,18 +1147,21 @@ def _fullview_jpeg(case: Case, d: dict, max_px: int = 2000,
     """A downscaled JPEG for click-to-open, or None if nothing works.
 
     Images: the original decoded and capped at max_px. Videos: the middle
-    key frame. HEIC/HEIF work because ``imaging`` registers the decoder.
+    key frame. HEIC/HEIF work through the opener ``imaging`` registers.
     """
     from PIL import Image
     for src in _fullview_candidates(case, d, local):
         try:
             with Image.open(src) as im:
                 im.load()
+                heic, damage = im.format == "HEIF", im.info.get("heic")
                 im = im.convert("RGB")
             if max(im.size) > max_px:
                 im.thumbnail((max_px, max_px))
             buf = io.BytesIO()
             im.save(buf, "JPEG", quality=82)
+            d["heic_converted"] = heic          # for the report's header
+            d["heic_damage"] = damage           # for the card: the case may not know it
             return buf.getvalue()
         except Exception:  # noqa: BLE001 - try the next candidate
             continue
@@ -1216,7 +1238,7 @@ def _card_html(case: Case, d: dict, keys: list[str], thumb_root: Path,
     name = html.escape(_disp_name(d))
     is_video = d.get("kind") == "video"
     img = ""
-    original = ""
+    original = full = ""
     if thumbs and d.get("thumb"):
         src = _img_data_uri(thumb_root / d["thumb"])
         if src:
@@ -1233,6 +1255,13 @@ def _card_html(case: Case, d: dict, keys: list[str], thumb_root: Path,
                 thumb = (f"<a class='full' href='{html.escape(href, quote=True)}' target='_blank' "
                          f"rel='noopener' title='{tip}'>{thumb}</a>")
             img = f"<div class='thumbwrap'>{thumb}</div>"
+    elif d.get("kind") == "image" and media_dir is not None and full_images:
+        # no picture in the case, as for a HEIC processed without a decoder: the
+        # original still goes in, and a full-size JPEG if this computer can make one
+        href, original = _copy_full_size(case, d, media_dir, want_video=False, want_image=True)
+        # without a second link, the first is the original unless it had to be converted
+        full, original = ((href, original) if original or "heic_converted" in d
+                          else ("", href))
     parts = []
     for k in keys:
         lbl, fn, mono = _FIELD_DEFS[k]
@@ -1254,6 +1283,17 @@ def _card_html(case: Case, d: dict, keys: list[str], thumb_root: Path,
             parts.append(f"<div class='f{' mono' if mono else ''}'>"
                          f"<span class='k'>{html.escape(lbl)}</span>"
                          f"<span class='v'>{shown}</span></div>")
+    note = d.get("error") or ""
+    if "error" not in keys and note.startswith((imaging.NOT_DECODED, imaging.PARTLY_READ)):
+        parts.append(f"<div class='f'><span class='k'>Picture</span>"
+                     f"<span class='v'>{html.escape(note)}</span></div>")
+    if (damage := d.get("heic_damage")) and damage != note:
+        parts.append(f"<div class='f'><span class='k'>Full size picture</span>"
+                     f"<span class='v'>{html.escape(damage)}</span></div>")
+    if full:
+        parts.append(f"<div class='f'><span class='k'>Full size</span><span class='v'>"
+                     f"<a href='{html.escape(full, quote=True)}' target='_blank' "
+                     f"rel='noopener'>open the picture</a></span></div>")
     if original:
         parts.append(f"<div class='f'><span class='k'>Original file</span><span class='v'>"
                      f"<a href='{html.escape(original, quote=True)}' target='_blank' "
@@ -1403,7 +1443,8 @@ def export_html(case: Case, dest: str | Path, where: str = "", *,
 
     body = [_HTML_HEAD.format(case=cn, blur_cls=" ".join(
         c for c, on in (("blur", blur), ("gray", gray)) if on))]
-    body.append(_header_html(case, header, thumbs=thumbs))
+    header_at = len(body)
+    body.append("")         # the header: it names what converted the pictures added below
     body.append(_summary_html(case, rows, scope_label, flag_mode=by_flag))
     body.append(_overview_html(case, overview_uri, map_tally, drawn_rows, marker_px))
     rptbar_html = (
@@ -1552,6 +1593,8 @@ def export_html(case: Case, dest: str | Path, where: str = "", *,
                 .replace("__GRAY_DEFAULT__", "true" if gray else "false"))
     body.append(_footer_html())
     body.append("</div></body></html>")
+    body[header_at] = _header_html(case, header, thumbs=thumbs,
+                                   converted=any(d.get("heic_converted") for d in rows))
     dest.write_text("".join(body), encoding="utf-8")
     return dest
 

@@ -1,37 +1,191 @@
 """Shared image-decoding setup and helpers.
 
-Importing this module registers extra Pillow decoders (HEIF/HEIC via
-``pi-heif``) and raises the safety limits, so every part of GLEAPP that
+Importing this module registers an extra Pillow decoder (HEIF/HEIC via
+``heicreader``) and raises the safety limits, so every part of GLEAPP that
 opens images gets the same behaviour.
 """
 
 from __future__ import annotations
 
 import os
+import platform
 import re
 import struct
+import sys
 import zlib
 from pathlib import Path
 
+import heicreader
 import numpy as np
-from PIL import Image, ImageFile, ImageOps
+from PIL import Image, ImageDraw, ImageFile, ImageOps
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 Image.MAX_IMAGE_PIXELS = 400_000_000
 
-try:  # iPhone HEIC/HEIF
-    # pi-heif is the decode-only build of pillow-heif: the same libheif and the
-    # same libde265 decoder, without the GPLv2 x265 encoder. GLEAPP only decodes
-    # HEIC, so that encoder is 22 MB the release would carry and have to license
-    # for. pillow-heif is still accepted where it is already installed.
-    try:
-        import pi_heif as _heif
-    except ImportError:
-        import pillow_heif as _heif
 
-    _heif.register_heif_opener()
-except Exception:  # noqa: BLE001
-    pass
+# ---- HEIC / HEIF -------------------------------------------------------
+#
+# heicreader asks the computer to decode: ImageIO on macOS, the Windows Imaging
+# Component on Windows, libheif on Linux. A computer without an HEVC decoder leaves
+# the photo undecoded, which says nothing about the photo.
+
+# The error column of such a file. A later run looks for files without a thumbnail,
+# so once there is a decoder it fills these in.
+NOT_DECODED = "Not decoded: the computer that processed it had no HEVC decoder."
+# How the error of a photo that was only partly read starts. It has a thumbnail.
+PARTLY_READ = "Damaged photo: "
+STRIPED = "The missing parts are striped."
+HEIC_EXTS = (".heic", ".heif", ".hif")
+
+_HEVC_BRANDS = {b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"hevm", b"hevs"}
+_AVIF_BRANDS = {b"avif", b"avis"}
+
+
+class HeicError(OSError):
+    """A HEIC photo that could not be decoded. An OSError, as Pillow's own are."""
+
+
+class NoHevcDecoder(HeicError):
+    """This computer cannot decode HEVC, so the file is not the reason."""
+
+
+def _is_heic_head(head: bytes) -> bool:
+    """Whether a file that starts with ``head`` is HEIC/HEIF. The general brands mif1 and
+    msf1 are also used by AVIF, which Pillow reads, so there the other brands decide."""
+    if head[4:8] != b"ftyp":
+        return False
+    if head[8:12] in _HEVC_BRANDS:
+        return True
+    if head[8:12] not in (b"mif1", b"msf1"):
+        return False
+    end = min(int.from_bytes(head[:4], "big"), len(head))
+    others = {head[i:i + 4] for i in range(16, end - 3, 4)}
+    return bool(others & _HEVC_BRANDS) or not others & _AVIF_BRANDS
+
+
+def is_heic(path: str | Path) -> bool:
+    """Whether a file is HEIC/HEIF by its bytes, whatever its name."""
+    try:
+        with open(path, "rb") as fh:
+            return _is_heic_head(fh.read(256))
+    except OSError:
+        return False
+
+
+def _striped(im: Image.Image) -> Image.Image:
+    """Gray stripes where a partly read photo has nothing, so that a missing part cannot
+    be taken for a plain area of the photo. The same as the LEAPPs show."""
+    w, h = im.size
+    size = max(w, h)
+    under = Image.new("RGBA", im.size, (236, 236, 236, 255))
+    draw = ImageDraw.Draw(under)
+    for x in range(-h, w, max(size // 24, 4)):
+        draw.line((x, h, x + h, 0), fill=(150, 150, 150, 255), width=max(size // 160, 1))
+    under.alpha_composite(im.convert("RGBA"))
+    return under.convert("RGB")
+
+
+def _decode_heic(data: bytes) -> tuple[Image.Image, str]:
+    """The photo and a note, empty when the decoder took the photo as a whole."""
+    try:
+        return heicreader.to_pil(data), ""
+    except heicreader.Unavailable as exc:
+        raise NoHevcDecoder(NOT_DECODED) from exc
+    except (heicreader.HeicReaderError, ValueError) as exc:
+        reason = exc
+    try:
+        part = heicreader.readable_part(data)
+    except heicreader.Unavailable as exc:
+        raise NoHevcDecoder(NOT_DECODED) from exc
+    except (heicreader.HeicReaderError, ValueError):
+        # a file cut short is found without a decoder, so ask whether there is one
+        if not heicreader.available():
+            raise NoHevcDecoder(NOT_DECODED) from reason
+        raise HeicError(f"HEIC photo could not be decoded: {reason}") from reason
+    got = part.image
+    im = Image.frombytes(got.mode, (got.width, got.height), got.pixels)
+    if part.read < part.tiles:
+        return _striped(im), (f"{PARTLY_READ}{part.read} of {part.tiles} parts could be read. "
+                              f"{STRIPED}")
+    return im, (f"{PARTLY_READ}it could not be decoded as a whole, but each of its "
+                f"{part.tiles} parts could be read.")
+
+
+def heic_exif(source: str | Path | bytes) -> Image.Exif | None:
+    """The Exif stored in a HEIC, read without decoding the photo, or None."""
+    raw = heicreader.raw_exif(source)
+    if not raw:
+        return None
+    exif = Image.Exif()
+    exif.load(raw if raw.startswith(b"Exif\0\0") else b"Exif\0\0" + raw)
+    return exif
+
+
+class HeicImageFile(ImageFile.ImageFile):
+    """HEIC/HEIF for Pillow. The photo is decoded when it is opened.
+
+    ``info["heic"]`` is the note of ``_decode_heic``, so it is present on every HEIC and
+    not empty on one that was only partly read.
+    """
+
+    format = "HEIF"
+    format_description = "HEIC/HEIF through the decoder of the computer"
+
+    def _open(self):
+        data = self.fp.read()
+        if not _is_heic_head(data[:256]):
+            # Pillow asked with the first 16 bytes only, which leave out the other
+            # brands; this is the answer that makes it try its next opener
+            raise SyntaxError("not a HEIC, an AVIF under a general brand")
+        im, note = _decode_heic(data)
+        self._mode, self._size = im.mode, im.size
+        self.im = im.im
+        self.tile = []
+        self.info["heic"] = note
+        try:
+            exif = heic_exif(data)
+            if exif is not None:
+                exif[0x0112] = 1          # the decoder has already turned the photo
+                self.info["exif"] = exif.tobytes()
+        # pylint: disable-next=broad-exception-caught
+        except Exception:  # noqa: BLE001 - damaged Exif must not cost the photo
+            pass
+
+    def load(self):
+        pixels = super().load()
+        # everything was read in _open; an open file could not be deleted on Windows
+        if self.fp is not None and getattr(self, "_exclusive_fp", False):
+            self.fp.close()
+            self.fp = None
+        return pixels
+
+
+Image.register_open(HeicImageFile.format, HeicImageFile, _is_heic_head)
+Image.register_extensions(HeicImageFile.format, list(HEIC_EXTS))
+Image.register_mime(HeicImageFile.format, "image/heif")
+
+
+def heic_help() -> str:
+    """What an examiner has to install before HEIC photos can be decoded here, or ""."""
+    lines = heicreader.what_to_install()
+    if not lines:
+        return ""
+    return ("HEIC photos will get no thumbnail, no similar pictures and no faces. Dates, "
+            "camera and place are still read. To change that, install:\n" + "\n".join(lines))
+
+
+def heic_decoder() -> str:
+    """The decoder that draws HEIC photos on this computer, for the report."""
+    if sys.platform == "darwin":
+        return f"ImageIO of macOS {platform.mac_ver()[0]}"
+    if sys.platform == "win32":
+        return f"Windows Imaging Component of Windows {platform.version()}"
+    try:
+        name = platform.freedesktop_os_release().get("PRETTY_NAME") or "Linux"
+    except OSError:
+        name = "Linux"
+    return f"libheif of {name}"
+
 
 # formats a Chromium/WebView2 <img> can display directly
 WEB_IMAGE_EXTS = {".jpg", ".jpeg", ".jfif", ".jpe", ".png", ".gif", ".webp",
@@ -422,11 +576,11 @@ def scrub_local_paths(text: str, *known: str | Path | None) -> str:
 def describe_failure(path: str | Path, exc: Exception) -> str:
     """A useful error string for a file that wouldn't decode. Never carries the
     path: the row names the file, and the path is the examiner's machine."""
+    if isinstance(exc, NoHevcDecoder):
+        return NOT_DECODED
     es = str(exc)
-    if "Security limit exceeded" in es or "exceeds the maximum image size" in es:
-        # libheif produced a frame far bigger than the container declared - the
-        # HEIC is malformed (a classic decompression-bomb shape), not a bug here.
-        return "Malformed HEIC/HEIF - declared and decoded image sizes disagree"
+    if isinstance(exc, HeicError):
+        return scrub_local_paths(es, path)[:300]
     if isinstance(exc, OSError) and es.startswith("cannot find loader for this WMF"):
         # Pillow read a valid metafile header and has no renderer for it: it draws
         # metafiles through Windows GDI, which only Windows has. Any other failure

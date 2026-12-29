@@ -28,7 +28,7 @@ from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 from werkzeug.exceptions import HTTPException
 
 from .. import (appconfig, archive, backup, basemaps, categories, docmedia, exocache, flags,
-               lava, leapphistory, provenance, regions, relink, report, savedset)
+               imaging, lava, leapphistory, provenance, regions, relink, report, savedset)
 from ..case import image_set_source, open_case, parse_source_spec
 from ..db import FILE_PATH_SQL, ORIGINS, TOOL_ACTOR
 from ..facematch import find_matching_faces
@@ -690,6 +690,11 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
         # ingested land there (see _run_job), so abandoned shells don't show.
         return jsonify({"ok": True, "case": state["case"].db.get_meta("case_name")})
 
+    @app.get("/api/heic")
+    def heic_support():
+        """What to install before HEIC photos can be decoded, asked before a run."""
+        return jsonify({"install": imaging.heic_help()})
+
     @app.post("/api/case/ingest")
     def case_ingest():
         if state["case"] is None:
@@ -822,7 +827,9 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
     # placeholder carries a note in the same column saying its content is not in the
     # image; processing skips it every time, so it is not a failed file to retry.
     _retryable = ("error IS NOT NULL AND error NOT LIKE "
-                  f"'{archive.PLACEHOLDER_ERROR}%'")
+                  f"'{archive.PLACEHOLDER_ERROR}%' "
+                  # a photo that was partly read has its picture; the note stays
+                  f"AND NOT (thumb IS NOT NULL AND error LIKE '{imaging.PARTLY_READ}%')")
 
     @app.post("/api/reprocess-errors")
     def reprocess_errors():
@@ -841,8 +848,11 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
             j = state["job"]
             try:
                 from ..pipeline import process
+                # a screened case has the faces of every other file, so the photos
+                # recovered here (HEIC once there is a decoder) get theirs too
                 st = process(case, where=_retryable, force=True,
-                             screen=False, reason="retry-errors", similar=False,
+                             screen=bool(case.db.get_meta("screened_at")),
+                             reason="retry-errors", similar=False,
                              progress=lambda d, t: j.update(done=d, total=t),
                              stage_cb=lambda m: j.update(message=m))
                 fixed = n - case.db.conn.execute(
@@ -1392,7 +1402,6 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
     def view(file_id: int):
         """Full-size display image. Serves the raw file when the browser can
         render it; otherwise decodes (HEIC/TIFF/RAW/…) to a cached JPEG."""
-        from .. import imaging
         case = C()
         r = case.db.get_file(file_id)
         if not r:
@@ -2189,6 +2198,7 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
             "THEN 1 ELSE 0 END) ws, "
             "COALESCE(SUM(error IS NOT NULL), 0) n_err, "
             f"COALESCE(SUM({_retryable}), 0) n_retry, "
+            f"COALESCE(SUM(error = '{imaging.NOT_DECODED}'), 0) n_undecoded, "
             f"COALESCE(SUM({_arch}), 0) arch_total, "
             f"SUM(CASE WHEN {_arch} AND id IN (SELECT container_id FROM files "
             "WHERE container_id IS NOT NULL) THEN 1 ELSE 0 END) arch_expanded "
@@ -2231,7 +2241,7 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
         return {
             "c2pa": dict(c2),
             "srcs": srcs, "clusters": clusters, "scr": scr, "n_err": n_err,
-            "n_retry": n_retry, "arch": arch,
+            "n_retry": n_retry, "n_undecoded": one["n_undecoded"], "arch": arch,
             "cont": dict(cont), "a_items": a_items, "d_items": d_items,
             "cst": case.db.stats(),
             "case_sets": [dict(r) for r in case.db.list_hashsets()],
@@ -2261,6 +2271,13 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
             stash_sum = {"total": 0, "by_category": {}, "updated": None,
                          "path": "", "shared": False}
         from .. import timeutil
+        region = _region_payload(case)
+        if counts["n_undecoded"]:
+            region["region_warning"] = " ".join(filter(None, (
+                region["region_warning"],
+                f"{counts['n_undecoded']:,} HEIC photo(s) were not decoded: the computer that "
+                "processed them had no HEVC decoder. With one installed, Retry failed files "
+                "fills them in.")))
         return {
             "needs_case": False,
             "native": state["native"],
@@ -2283,7 +2300,7 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
             "clusters": clusters,
             "categories": list(categories.catmap(case.db).values()),
             "flags": list(flags.flagmap(case.db).values()),
-            **_region_payload(case),
+            **region,
             "stats": cst,
             "vic": vic,
             "errors": n_err,
