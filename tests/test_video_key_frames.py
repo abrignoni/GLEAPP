@@ -12,7 +12,6 @@ import sqlite3
 import struct
 from pathlib import Path
 
-import cv2
 import heicreader
 import numpy as np
 import pillow_heif
@@ -164,7 +163,8 @@ def test_a_joined_video_is_drawn_with_the_settings_of_each_part(tmp_path):
 
 
 def test_a_picture_is_drawn_with_the_settings_it_names():
-    found = keyframes._split(_first_key("hevc"))  # pylint: disable=protected-access
+    found = keyframes._split(  # pylint: disable=protected-access
+        keyframes._packets(str(FIXTURES / "keys-hevc.mp4"), {0})[0])  # pylint: disable=protected-access
     units = keyframes._hevc_units(found)  # pylint: disable=protected-access
     settings = {keyframes._setting(x): x for x in units  # pylint: disable=protected-access
                 if keyframes._is_setting(x)}             # pylint: disable=protected-access
@@ -173,16 +173,6 @@ def test_a_picture_is_drawn_with_the_settings_it_names():
     # another one, with the number 1, is there as well and is read last
     settings[33, 1] = b"other"
     assert keyframes._sps_of(settings, picture) == settings[33, 0]  # pylint: disable=protected-access
-
-
-def _first_key(codec: str) -> bytes:
-    cap = cv2.VideoCapture(str(FIXTURES / f"keys-{codec}.mp4"), cv2.CAP_FFMPEG,
-                           [cv2.CAP_PROP_FORMAT, -1])
-    try:
-        assert cap.grab()
-        return cap.retrieve()[1].tobytes()
-    finally:
-        cap.release()
 
 
 @BOTH
