@@ -20,7 +20,7 @@ from PIL import Image, UnidentifiedImageError
 from gleapp import imaging, lava, report
 from gleapp.case import Source, open_case
 from gleapp.metadata import extract_image
-from gleapp.pipeline import heic_decoders, heic_undecoded, heic_waiting, ingest_sources, process
+from gleapp.pipeline import heic_decoders, heic_waiting, ingest_sources, process, undecoded
 
 RED = (200, 30, 30)
 
@@ -138,7 +138,7 @@ def test_without_a_decoder_only_the_picture_is_missing(tmp_path, monkeypatch, de
             assert row["md5"] and row["camera"] == "Test Cam"
             assert row["created_dt"] == "2024-05-06T07:08:09"
             assert (row["gps_lat"], row["gps_lon"]) == (10.5, 20.25)
-        assert heic_undecoded(case) == 2 and not heic_decoders(case)
+        assert undecoded(case) == (2, 0) and not heic_decoders(case)
         assert [k for k, _ in report.heic_rows(case, False)] == ["HEIC photos not decoded in processing"]
 
         page = _html(case, tmp_path)
@@ -153,7 +153,7 @@ def test_without_a_decoder_only_the_picture_is_missing(tmp_path, monkeypatch, de
         assert process(case, workers=2, screen=False).processed == 2
         for row in case.db.iter_files():
             assert row["thumb"] and row["phash"] and row["error"] is None
-        assert heic_undecoded(case) == 0 and heic_waiting(case) == 0
+        assert undecoded(case) == (0, 0) and heic_waiting(case) == 0
         assert report.heic_rows(case, False) == [
             ("HEIC photos decoded in processing by", imaging.heic_decoder())]
         assert here in _html(case, tmp_path)
@@ -278,7 +278,7 @@ def test_the_window_says_what_is_missing_and_retries_with_faces(tmp_path, monkey
     client = appmod.create_app(case.root).test_client()
     assert client.get("/api/heic").get_json()["install"].endswith("install:\nthe extension")
     ctx = client.get("/api/context").get_json()
-    assert "1 HEIC photo(s) were not decoded" in ctx["region_warning"] and ctx["retryable"] == 1
+    assert "1 HEIC photo(s) or HEVC video(s) were not decoded" in ctx["region_warning"] and ctx["retryable"] == 1
 
     decoder()
     client.post("/api/reprocess-errors")

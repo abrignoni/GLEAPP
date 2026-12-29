@@ -38,7 +38,7 @@ and mirrored at [`docs/MANUAL.md`](docs/MANUAL.md).
 | **Known-hash matching** | Import Project VIC JSON, CAID-style or plain CSV/text lists into a per-case set or the shared **global store**, and a SQLite database (incl. the **NSRL RDS**, delta merge built in) into the global store; match on crypto hash then pHash. A `known-good` (NSRL) hit auto-categorizes an uncategorized file **Non-pertinent** and can be hidden with **Hide known-NSRL**. A match against a Project VIC hash set carries that record's MediaID, series, flags, tags and Exif (as text) into the gallery, the HTML, CSV and JSON reports, and LAVA |
 | **Robustness at scale** | Tens of thousands of files: LSH-banded near-dup clustering (not O(n²)); video *and* GPU-texture decode isolated in child processes (a corrupt clip or a texture-decoder segfault can't crash the run: video batches are bisected and retried); HEIC/HEIF/TIFF/RAW decoded for viewing; **KTX** GPU textures (ASTC/PVRTC/ETC/BC) decoded to images; Apple's proprietary LZFSE assets labeled honestly rather than shown broken; **Retry failed files** re-runs just the errored ones |
 | **Metadata** | EXIF capture time, camera make/model, GPS → decimal degrees; filesystem-time fallback; capture **timeline** via the list view's Captured (EXIF) column sort |
-| **Video** | Dimensions/duration (OpenCV, no ffmpeg needed), evenly-spaced **key-frame** extraction, per-frame pHash so a still can find its source video |
+| **Video** | Dimensions/duration (OpenCV, no ffmpeg needed), up to six **key frames** nearest to evenly spaced places (a short video often stores only one or two), per-frame pHash so a still can find its source video |
 | **Visual screening** | **YuNet** DNN face detection + broad **skin-tone ratio** as triage aids (pluggable: swap in another model behind the same functions) |
 | **Similarity search** | *Right-click → Find similar* across stills **and** video key frames; also on the CLI |
 | **Categories** | Locked presets of the region chosen at first launch in every case (**Project VIC 2.0 (US)** codes 0–5, or one of 16 other countries' and agencies' schemes; `gleapp region` to change); examiner adds their own (code 6+: rename / delete / reorder, auto colors), and can save them, plus flags if they choose, as a set that new cases start with; shown as a color bar + name on every tile |
@@ -120,8 +120,12 @@ python gleapp.py web              # opens the review gallery in your browser
 
 `python gleappGUI.py` opens the same interface in a native desktop window
 instead of a browser tab; `requirements.txt` installs what that needs on Windows
-and macOS. Python 3.11 or newer. No external binaries are required, OpenCV
-handles video.
+and macOS. Python 3.11 or newer. No external binaries are required. HEIC
+photos and HEVC videos (what iPhones and many Android phones record) are decoded by the
+computer: macOS can, Windows needs the *HEIF Image Extension* and the *HEVC Video
+Extensions* from the Microsoft Store, and Linux needs libheif with its HEVC plugin
+([packages](https://github.com/abrignoni/heicreader#readme)). Without one these files are
+listed as not decoded, with no picture.
 
 Everything installs from prebuilt wheels on Windows x64 with Python 3.11 through
 3.14, and on macOS with Python 3.11 through 3.13 (macOS 13 or newer on Apple

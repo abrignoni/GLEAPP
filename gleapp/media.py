@@ -62,6 +62,18 @@ def _frame_to_pil(frame: np.ndarray) -> Image.Image:
     return Image.fromarray(rgb)
 
 
+def _reading_time(paths: list) -> int:
+    """Seconds to allow on top of a timeout: a video is read from start to end, and a slow
+    drive gives about 20 MB a second."""
+    size = 0
+    for p in paths:
+        try:
+            size += os.path.getsize(p)
+        except OSError:
+            pass
+    return size // 20_000_000
+
+
 def extract_video_isolated(path: str | Path, thumb_dir: Path, *,
                            count: int, screen: bool, timeout: int = 120) -> dict | None:
     """Probe + key frames in a child process; None if it crashes/hangs/times out."""
@@ -72,7 +84,8 @@ def extract_video_isolated(path: str | Path, thumb_dir: Path, *,
     cmd = worker_command("vidworker") + [str(path), str(thumb_dir), str(count),
                                          "1" if screen else "0"]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           timeout=timeout + _reading_time([path]))
     except (subprocess.TimeoutExpired, OSError):
         return None
     if r.returncode != 0 or not r.stdout.strip():
@@ -108,7 +121,8 @@ def extract_videos_batch(paths: list[str], thumb_dir: Path, *, count: int,
         cmd = worker_command("vidworker") + ["--batch", lf.name, str(thumb_dir),
                                              str(count), "1" if screen else "0"]
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            r = subprocess.run(cmd, capture_output=True, text=True,
+                               timeout=timeout + _reading_time(paths))
             lines = (r.stdout or "").splitlines()
         except (subprocess.TimeoutExpired, OSError):
             lines = []
@@ -167,6 +181,29 @@ def _count_frames(path: str | Path) -> int:
         return n
     finally:
         cap.release()
+
+
+def extract_video(path: str | Path, thumb_dir: Path, *, count: int) -> dict:
+    """Size, length and pictures of a video, and what is wrong with it (``error``). The
+    pictures are key frames stored in it where ``keyframes`` can draw them, which is several
+    times faster than decoding up to evenly spaced ones."""
+    from . import keyframes
+
+    got = keyframes.pictures(path, count)
+    if got is None:
+        frames = extract_keyframes(path, thumb_dir, count=count)
+        cut = frames and keyframes.cut_short(path)
+        return {"info": probe_video(path), "frames": frames,
+                "error": f"{imaging.DAMAGED_VIDEO}the file is cut short." if cut else ""}
+    thumb_dir.mkdir(parents=True, exist_ok=True)
+    frames = []
+    for i, (ts, pil) in enumerate(got["frames"]):
+        name = _thumb_name(str(path), f"#kf{i}")
+        thumb = pil.copy()
+        thumb.thumbnail(THUMB_SIZE, Image.LANCZOS)
+        thumb.save(thumb_dir / name, "JPEG", quality=82)
+        frames.append((ts, name, pil))
+    return {"info": got["info"], "frames": frames, "error": keyframes.trouble(got)}
 
 
 def extract_keyframes(

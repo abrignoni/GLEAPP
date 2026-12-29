@@ -34,6 +34,8 @@ Image.MAX_IMAGE_PIXELS = 400_000_000
 NOT_DECODED = "Not decoded: the computer that processed it had no HEVC decoder."
 # How the error of a photo that was only partly read starts. It has a thumbnail.
 PARTLY_READ = "Damaged photo: "
+# The same for a video. It has pictures unless the text says that none could be drawn.
+DAMAGED_VIDEO = "Damaged video: "
 STRIPED = "The missing parts are striped."
 HEIC_EXTS = (".heic", ".heif", ".hif")
 
@@ -166,12 +168,12 @@ Image.register_mime(HeicImageFile.format, "image/heif")
 
 
 def heic_help() -> str:
-    """What an examiner has to install before HEIC photos can be decoded here, or ""."""
+    """What an examiner has to install before HEIC and HEVC can be decoded here, or ""."""
     lines = heicreader.what_to_install()
     if not lines:
         return ""
-    return ("HEIC photos will get no thumbnail, no similar pictures and no faces. Dates, "
-            "camera and place are still read. To change that, install:\n" + "\n".join(lines))
+    return ("HEIC photos and HEVC videos will get no thumbnail, no similar pictures and no "
+            "faces. Dates, camera and place are still read. To change that, install:\n" + "\n".join(lines))
 
 
 def heic_decoder() -> str:

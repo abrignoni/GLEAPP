@@ -12,7 +12,7 @@ from pathlib import Path
 from . import __version__, hashdb, imaging, lava, leapphistory, report
 from .case import carry_options, image_set_source, open_case, parse_source_spec
 from .pipeline import (DEFAULT_WORKERS_CAP, default_workers, heic_waiting, ingest_sources,
-                       process)
+                       process, undecoded)
 from .similar import find_similar
 
 
@@ -513,6 +513,10 @@ def _run_process(case, args) -> None:
     )
     print()
     _p(json.dumps(stats.as_dict(), indent=2))
+    videos = undecoded(case)[1]
+    if videos:
+        _p(f"warning: {videos:,} video(s) in the case were not decoded and have no picture: the "
+           f"computer that processed them had no HEVC decoder. {imaging.heic_help()}")
     if getattr(args, "c2pa", False):
         _read_c2pa(case, reread=False, workers=args.workers)
 

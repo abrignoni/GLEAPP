@@ -1,0 +1,265 @@
+"""Pictures of a video from the key frames stored in it (gleapp/keyframes.py).
+
+``fixtures/keys-h264.mp4`` and ``keys-hevc.mp4`` are made up: 8 seconds at 10 frames a
+second, 128x96, a key frame each second. The color tells the second. pillow-heif answers in
+the place of the decoder of the computer, so the HEVC tests run on every one."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import sqlite3
+import struct
+from pathlib import Path
+
+import heicreader
+import numpy as np
+import pillow_heif
+import pytest
+
+from gleapp import imaging, keyframes, lava, media, pipeline, report
+from gleapp.case import Source, open_case
+from gleapp.pipeline import ingest_sources, process, undecoded
+
+FIXTURES = Path(__file__).parent / "fixtures"
+COLORS = [(200, 30, 30), (30, 200, 30), (30, 30, 200), (200, 200, 30),
+          (200, 30, 200), (30, 200, 200), (230, 230, 230), (120, 70, 20)]
+BOTH = pytest.mark.parametrize("codec", ["h264", "hevc"])
+
+
+class _Decoder:
+    """Answers in the place of heicreader's helpers."""
+
+    def request(self, op, data, _timeout):
+        if op == "probe":
+            return {}, b""
+        try:
+            im = pillow_heif.open_heif(io.BytesIO(bytes(data)), convert_hdr_to_8bit=True).to_pillow()
+        except Exception as exc:
+            raise heicreader.HeicReaderError("cannot be decoded") from exc
+        im = im.convert("RGB")
+        return {"mode": "RGB", "w": im.width, "h": im.height}, im.tobytes()
+
+    def close(self):
+        pass
+
+
+class _None(_Decoder):
+    def request(self, *_a):
+        raise heicreader.Unavailable("no decoder")
+
+
+@pytest.fixture(autouse=True)
+def _decoder(monkeypatch):
+    monkeypatch.setattr(heicreader, "_helper", _Decoder())
+
+
+def _clip(codec: str) -> bytes:
+    return (FIXTURES / f"keys-{codec}.mp4").read_bytes()
+
+
+def _write(tmp_path, data: bytes, name="v.mp4") -> Path:
+    path = tmp_path / name
+    path.write_bytes(data)
+    return path
+
+
+def _second(im) -> int:
+    """Which second of the clip a picture shows."""
+    got = np.asarray(im.convert("RGB"))[im.height // 2, im.width // 2].astype(int)
+    off = [int(np.abs(got - c).sum()) for c in COLORS]
+    assert min(off) < 60, got
+    return off.index(min(off))
+
+
+def _keys_first(data: bytes) -> bytes:
+    """The clip with its index in front of the media, as an app writes it for streaming."""
+    boxes, at = {}, 0
+    while at < len(data):
+        size, kind = struct.unpack(">I4s", data[at:at + 8])
+        boxes[kind] = data[at:at + size]
+        at += size
+    moov, start = bytearray(boxes[b"moov"]), data.index(b"mdat") - 4
+    move = len(boxes[b"ftyp"]) + len(moov) - start
+    i = moov.index(b"stco") + 8
+    for j in range(struct.unpack(">I", moov[i:i + 4])[0]):
+        k = i + 4 + 4 * j
+        moov[k:k + 4] = struct.pack(">I", struct.unpack(">I", moov[k:k + 4])[0] + move)
+    return boxes[b"ftyp"] + bytes(moov) + boxes[b"mdat"]
+
+
+@BOTH
+def test_each_picture_is_a_key_frame_with_its_own_time(tmp_path, codec):
+    got = media.extract_video(_write(tmp_path, _clip(codec)), tmp_path / "t", count=6)
+    times = [ts for ts, _n, _im in got["frames"]]
+    # places 0, 1.58, 3.16, 4.74, 6.32 and 7.9 s of 8
+    assert times == pytest.approx([0, 2, 3, 5, 6, 7])
+    assert [_second(im) for _t, _n, im in got["frames"]] == [round(t) for t in times]
+    assert all(im.size == (128, 96) for _t, _n, im in got["frames"])
+    assert got["error"] == "" and got["info"] == {"duration": 8.0, "width": 128, "height": 96}
+
+
+@BOTH
+def test_fewer_key_frames_than_asked_for_gives_what_there_is(tmp_path, codec):
+    got = media.extract_video(_write(tmp_path, _clip(codec)), tmp_path / "t", count=20)
+    assert [round(ts) for ts, _n, _im in got["frames"]] == list(range(8))
+
+
+@BOTH
+def test_a_long_video_is_read_again_instead_of_held(tmp_path, monkeypatch, codec):
+    path = _write(tmp_path, _clip(codec))
+    monkeypatch.setattr(keyframes, "KEEP", 1)
+    got = keyframes.pictures(path, 6)
+    assert [_second(im) for _ts, im in got["frames"]] == [0, 2, 3, 5, 6, 7]
+
+
+@BOTH
+@pytest.mark.parametrize("turn, matrix, top", [
+    (90, (0, 1, -1, 0), "left"), (180, (-1, 0, 0, -1), "bottom"), (270, (0, -1, 1, 0), "right")])
+def test_a_turned_video_is_upright(tmp_path, codec, turn, matrix, top):
+    data = bytearray(_clip(codec))
+    at = data.index(b"tkhd") + 44
+    a, b, c, d = (v << 16 for v in matrix)
+    data[at:at + 20] = struct.pack(">5i", a, b, 0, c, d)
+    got = media.extract_video(_write(tmp_path, bytes(data)), tmp_path / "t", count=1)
+    im = got["frames"][0][2]
+    assert im.size == ((96, 128) if turn != 180 else (128, 96))
+    assert (got["info"]["width"], got["info"]["height"]) == im.size
+    # the clip has a black square in its lower left corner
+    dark = np.argwhere(np.asarray(im.convert("L")) < 40).mean(axis=0)
+    y, x = dark[0] / im.height, dark[1] / im.width
+    assert {90: x < .3 and y < .3, 180: x > .7 and y < .3, 270: x > .7 and y > .7}[turn], top
+
+
+@BOTH
+def test_a_cut_video_is_named_as_cut(tmp_path, codec):
+    data = _keys_first(_clip(codec))
+    whole = media.extract_video(_write(tmp_path, data), tmp_path / "t", count=6)
+    assert whole["error"] == "" and len(whole["frames"]) == 6
+    got = media.extract_video(_write(tmp_path, data[:len(data) * 3 // 4]), tmp_path / "t", count=6)
+    assert got["error"].startswith(f"{imaging.DAMAGED_VIDEO}the file is cut short, ")
+    assert got["error"].endswith(" of 80 frames are in it.")
+    assert [_second(im) for _t, _n, im in got["frames"]] == [
+        round(t) for t, _n, _im in got["frames"]], "no picture under a time that is not in the file"
+
+
+def test_a_cut_video_opencv_has_to_decode_is_named_too(tmp_path, monkeypatch):
+    monkeypatch.setattr(keyframes, "pictures", lambda *_a: None)
+    data = _keys_first(_clip("h264"))
+    got = media.extract_video(_write(tmp_path, data[:len(data) * 3 // 4]), tmp_path / "t", count=6)
+    assert got["frames"] and got["error"] == f"{imaging.DAMAGED_VIDEO}the file is cut short."
+
+
+def test_bytes_after_the_last_box_are_not_a_cut(tmp_path):
+    for tail in (bytes(100), b"\x7f" * 100):
+        got = media.extract_video(_write(tmp_path, _clip("h264") + tail), tmp_path / "t", count=2)
+        assert got["error"] == ""
+
+
+def test_a_damaged_key_frame_is_counted(tmp_path, monkeypatch):
+    draw, seen = heicreader.to_pil, []
+
+    def some(data):
+        seen.append(data)
+        if len(seen) == 2:
+            raise heicreader.HeicReaderError("damaged")
+        return draw(data)
+    monkeypatch.setattr(heicreader, "to_pil", some)
+    got = media.extract_video(_write(tmp_path, _clip("hevc")), tmp_path / "t", count=6)
+    assert [round(ts) for ts, _n, _im in got["frames"]] == [0, 3, 5, 6, 7]
+    assert got["error"] == f"{imaging.DAMAGED_VIDEO}5 of 6 key frames could be drawn."
+
+
+def test_other_videos_are_decoded_by_opencv(tmp_path):
+    assert keyframes.pictures(FIXTURES / "flash.flv", 4) is None
+    got = media.extract_video(FIXTURES / "flash.flv", tmp_path / "t", count=4)
+    assert len(got["frames"]) == 4 and got["error"] == ""
+
+
+def test_a_slow_drive_gets_time_for_a_large_video(tmp_path, monkeypatch):
+    path = _write(tmp_path, b"")
+    monkeypatch.setattr(media.os.path, "getsize", lambda _p: 8_000_000_000)
+    assert media._reading_time([path, path]) == 800  # pylint: disable=protected-access
+
+
+# ---- in a case --------------------------------------------------------------
+
+def _here(monkeypatch):
+    """The video pass without its child process, so that the decoder of the test answers."""
+    from gleapp._vidworker import run
+    monkeypatch.setattr(media, "extract_videos_batch", lambda paths, thumbs, *, count, screen: {
+        p: run(p, str(thumbs), count, screen) for p in paths})
+
+
+def _case(tmp_path, **files):
+    ev = tmp_path / "ev"
+    ev.mkdir()
+    for name, data in files.items():
+        (ev / f"{name}.mp4").write_bytes(data)
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    ingest_sources(case, [Source(name="ev", path=str(ev), include_other=True)])
+    return case
+
+
+def _reports(case, tmp_path):
+    page = report.export_html(case, tmp_path / "r.html", full_videos=True, maps=False)
+    lava.export_lava(case, tmp_path / "lava", maps=False)
+    with contextlib.closing(sqlite3.connect(tmp_path / "lava" / lava.LAVA_DB_NAME)) as db:
+        errors = {n: e for n, e in db.execute("SELECT file_name, error FROM media_files")}
+    return page.read_text(encoding="utf-8"), errors
+
+
+def test_a_video_nothing_could_decode_never_looks_examined(tmp_path, monkeypatch):
+    monkeypatch.setattr(heicreader, "_helper", _None())
+    monkeypatch.setattr(heicreader, "available", lambda *a: False)
+    _here(monkeypatch)
+    case = _case(tmp_path, seen=_clip("h264"), unseen=_clip("hevc"))
+    try:
+        assert process(case, workers=1, screen=False).errors == 1
+        rows = {Path(r["path"]).stem: r for r in case.db.iter_files()}
+        assert rows["seen"]["thumb"] and rows["seen"]["error"] is None
+        assert not rows["unseen"]["thumb"] and rows["unseen"]["error"] == imaging.NOT_DECODED
+        assert (rows["unseen"]["width"], rows["unseen"]["duration"]) == (128, 8.0)
+        assert undecoded(case) == (0, 1)
+        page, errors = _reports(case, tmp_path)
+        assert "Videos not decoded in processing" in page and "HEIC photos" not in page
+        assert page.count(imaging.NOT_DECODED) == 1 and "open the original" in page
+        assert errors["unseen.mp4"] == imaging.NOT_DECODED
+        # once there is a decoder, the next run fills it in
+        monkeypatch.setattr(heicreader, "_helper", _Decoder())
+        assert process(case, workers=1, screen=False).errors == 0
+        assert undecoded(case) == (0, 0)
+        assert all(r["thumb"] and r["error"] is None for r in case.db.iter_files())
+    finally:
+        case.close()
+
+
+def test_a_damaged_video_says_so_in_both_reports(tmp_path, monkeypatch):
+    _here(monkeypatch)
+    data = _keys_first(_clip("hevc"))
+    case = _case(tmp_path, cut=data[:len(data) * 3 // 4])
+    try:
+        assert process(case, workers=1, screen=False).errors == 0
+        row = next(iter(case.db.iter_files()))
+        assert row["thumb"] and row["error"].startswith(imaging.DAMAGED_VIDEO)
+        assert [round(k["ts"]) for k in case.db.keyframes_for(row["id"])][0] == 0
+        page, errors = _reports(case, tmp_path)
+        assert page.count(row["error"]) == 1 and errors["cut.mp4"] == row["error"]
+    finally:
+        case.close()
+
+
+@pytest.mark.parametrize("error", [imaging.NOT_DECODED, ""])
+def test_an_embedded_video_without_pictures_is_an_error(tmp_path, monkeypatch, error):
+    """The video of a Snapchat bundle is decoded outside the batches."""
+    monkeypatch.setattr(pipeline, "extract_video_isolated", lambda *a, **k: {
+        "info": {"width": 128}, "frames": [], "faces": 0, "skin_ratio": 0, "error": error})
+    case = _case(tmp_path, a=_clip("hevc"))
+    try:
+        row = next(iter(case.db.iter_files()))
+        got = pipeline._process_one(  # pylint: disable=protected-access
+            case.root, case.thumb_dir, row, force=True, keyframes=6, screen=False)
+        assert got["status"] == "error" and got["fields"]["error"]
+        assert not error or got["fields"]["error"] == error
+    finally:
+        case.close()

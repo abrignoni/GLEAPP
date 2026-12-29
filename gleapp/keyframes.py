@@ -1,0 +1,358 @@
+"""Pictures of a video from the key frames stored in it.
+
+A key frame is stored whole, so it can be drawn without the frames before it. OpenCV only
+takes the packets out of the file (its raw mode, which decodes nothing). HEVC key frames are
+drawn by the decoder of the computer, through heicreader, never by OpenCV. H.264 key frames
+are drawn by OpenCV, each one from its own small stream in memory.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import struct
+from pathlib import Path
+
+import cv2
+import heicreader
+import numpy as np
+from PIL import Image
+
+from . import imaging
+
+# pylint: disable=no-member
+HEVC = {b"hvc1", b"hev1", b"hevc", b"HEVC", b"dvh1", b"dvhe", b"H265", b"h265", b"HVC1", b"HEV1"}
+H264 = {b"avc1", b"avc3", b"h264", b"H264", b"X264", b"x264", b"AVC1", b"davc", b"VSSH"}
+_RAW = [cv2.CAP_PROP_FORMAT, -1]
+KEEP = 64 << 20         # bytes of key frames held while a file is read; a long one is read again
+
+
+# ---- the packets -------------------------------------------------------
+
+def _split(p: bytes) -> list[bytes]:
+    """The units (NAL units) of a packet."""
+    if p[:3] != b"\0\0\1" and p[:4] != b"\0\0\0\1":       # lengths, not marks
+        return _sized(p, 0, None, 4)[0]
+    marks, i = [], 0
+    while (j := p.find(b"\0\0\1", i)) >= 0:
+        marks.append(j)
+        i = j + 3
+    return [p[j + 3:marks[k + 1]].rstrip(b"\0") if k + 1 < len(marks) else p[j + 3:]
+            for k, j in enumerate(marks)]
+
+
+def _sized(p: bytes, i: int, count: int | None, width: int) -> tuple[list[bytes], int]:
+    """``count`` units (all when None) that each follow their size, and where they end."""
+    out: list[bytes] = []
+    while i + width <= len(p) and (count is None or len(out) < count):
+        size = int.from_bytes(p[i:i + width], "big")
+        out.append(p[i + width:i + width + size])
+        i += width + size
+    return out, i
+
+
+def _setup(p: bytes, hevc: bool) -> list[bytes]:
+    """The units of the decoder settings a file holds: the boxes avcC and hvcC of an MP4,
+    or plain units."""
+    if p[:1] != b"\1" or len(p) < 7:
+        return _split(p)
+    out: list[bytes] = []
+    if hevc:
+        i = 23
+        for _ in range(p[22] if len(p) > 22 else 0):
+            got, i = _sized(p, i + 3, int.from_bytes(p[i + 1:i + 3], "big"), 2)
+            out += got
+        return out
+    # the reserved bits before the count are not checked: some writers leave them 0
+    out, i = _sized(p, 6, p[5] & 31, 2)
+    if i < len(p):
+        out += _sized(p, i + 1, p[i], 2)[0]
+    return out
+
+
+class _Bits:
+    def __init__(self, b: bytes):
+        self.v, self.n, self.p = int.from_bytes(b, "big"), len(b) * 8, 0
+
+    def u(self, n: int) -> int:
+        self.p += n
+        if self.p > self.n:
+            raise ValueError("the settings end early")
+        return self.v >> (self.n - self.p) & ((1 << n) - 1)
+
+    def ue(self) -> int:
+        zeros = 0
+        while not self.u(1):
+            zeros += 1
+            if zeros > 32:
+                raise ValueError("bad number in the settings")
+        return (1 << zeros) - 1 + (self.u(zeros) if zeros else 0)
+
+
+# ---- one HEVC key frame as a HEIC ---------------------------------------
+
+def _hevc_units(units: list[bytes]) -> list[bytes]:
+    # only the picture itself, not a layer for its transparency or depth
+    return [x for x in units if len(x) > 2 and not x[0] & 1 and x[1] >> 3 == 0]
+
+
+def _setting(x: bytes):
+    kind = x[0] >> 1 & 63                      # a file can hold several PPS, each has a number
+    return kind, _Bits(x[2:12]).ue() if kind == 34 else 0
+
+
+def _is_setting(x: bytes) -> bool:
+    return 32 <= (x[0] >> 1 & 63) <= 34
+
+
+def _sps(x: bytes):
+    b = _Bits(x.replace(b"\0\0\3", b"\0\0")[2:])
+    raw = x.replace(b"\0\0\3", b"\0\0")
+    b.u(4)
+    layers = b.u(3)
+    b.u(1)
+    profile = raw[3:15]
+    b.u(96)
+    subs = [(b.u(1), b.u(1)) for _ in range(layers)]
+    if layers:
+        b.u(2 * (8 - layers))
+    for a, c in subs:
+        b.u(88 * a + 8 * c)
+    b.ue()
+    chroma = b.ue()
+    if chroma == 3:
+        b.u(1)
+    w, h = b.ue(), b.ue()
+    crop = [b.ue() for _ in range(4)] if b.u(1) else [0] * 4
+    luma, colour = b.ue(), b.ue()
+    sx, sy = {1: (2, 2), 2: (2, 1)}.get(chroma, (1, 1))
+    return profile, chroma, luma, colour, w - sx * (crop[0] + crop[1]), h - sy * (crop[2] + crop[3])
+
+
+def _box(kind: bytes, body: bytes) -> bytes:
+    return struct.pack(">I", 8 + len(body)) + kind + body
+
+
+def _full(kind: bytes, body: bytes, version: int = 0) -> bytes:
+    return _box(kind, bytes([version, 0, 0, 0]) + body)
+
+
+def _heic(settings: dict, units: list[bytes]) -> bytes:
+    profile, chroma, luma, colour, w, h = _sps(next(x for k, x in settings.items() if k[0] == 33))
+    data = b"".join(struct.pack(">I", len(x)) + x for x in units)
+    hvcc = (b"\1" + profile + bytes([0xF0, 0, 0xFC, 0xFC | chroma, 0xF8 | luma, 0xF8 | colour,
+                                     0, 0, 0x0F, 3]))
+    for kind in (32, 33, 34):
+        group = [x for k, x in settings.items() if k[0] == kind]
+        hvcc += bytes([0x80 | kind]) + struct.pack(">H", len(group))
+        hvcc += b"".join(struct.pack(">H", len(x)) + x for x in group)
+    # the size after the picture's own cropping: decoders apply that themselves
+    props = _box(b"iprp", _box(b"ipco", _box(b"hvcC", hvcc)
+                               + _full(b"ispe", struct.pack(">II", w, h)))
+                 + _full(b"ipma", struct.pack(">IHBBB", 1, 1, 2, 0x81, 2)))
+
+    def meta(at: int) -> bytes:
+        return _full(b"meta", _full(b"hdlr", b"\0" * 4 + b"pict" + b"\0" * 13)
+                     + _full(b"pitm", struct.pack(">H", 1))
+                     + _full(b"iloc", struct.pack(">BBHHHHII", 0x44, 0, 1, 1, 0, 1, at, len(data)))
+                     + _full(b"iinf", struct.pack(">H", 1)
+                             + _full(b"infe", struct.pack(">HH", 1, 0) + b"hvc1\0", 2)) + props)
+
+    head = _box(b"ftyp", b"heic\0\0\0\0mif1heic")
+    return head + meta(len(head) + len(meta(0)) + 8) + _box(b"mdat", data)
+
+
+def _header(path: str) -> tuple[int, bool]:
+    """From the boxes of an MP4/MOV: how many degrees to turn its pictures (the first video
+    track header, tkhd), and whether the file ends before a box does. (0, False) for other
+    kinds. The raw mode does not say the turn for every file."""
+    moov, cut = b"", False
+    try:
+        with open(path, "rb") as fh:
+            end, at = os.path.getsize(path), 0
+            while at + 8 <= end:
+                fh.seek(at)
+                head = fh.read(16)
+                size, kind = struct.unpack(">I4s", head[:8])
+                skip = 8
+                if at == 0 and kind not in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"):
+                    return 0, False
+                if size == 1:
+                    size, skip = struct.unpack(">Q", head[8:16])[0], 16
+                if size == 0:
+                    size = end - at
+                if size < skip:
+                    break
+                if kind == b"moov":
+                    fh.seek(at + skip)
+                    moov = fh.read(min(size - skip, 64 << 20))
+                at += size
+                cut = at > end and kind.isalnum()
+        i = 0
+        while (i := moov.find(b"tkhd", i)) >= 0:
+            q = i + 4 + (52 if moov[i + 4] else 40)
+            a, b = struct.unpack(">2i", moov[q:q + 8])
+            if struct.unpack(">I", moov[q + 36:q + 40])[0]:
+                sign = ((a > 0) - (a < 0), (b > 0) - (b < 0))
+                return {(0, 1): 90, (-1, 0): 180, (0, -1): 270}.get(sign, 0), cut
+            i += 4
+    except (OSError, struct.error, IndexError):
+        pass
+    return 0, cut
+
+
+def cut_short(path: str | Path) -> bool:
+    """Whether an MP4/MOV ends before its own boxes do."""
+    return _header(str(path))[1]
+
+
+def _draw_hevc(settings: dict, packet: bytes) -> Image.Image:
+    own, units = dict(settings), []
+    for x in _hevc_units(_split(packet)):
+        if _is_setting(x):
+            own[_setting(x)] = x
+        elif x[0] >> 1 & 63 < 32:
+            units.append(x)
+    return heicreader.to_pil(_heic(own, units)).convert("RGB")
+
+
+# ---- one H.264 key frame -------------------------------------------------
+
+def _draw_h264(setup: list[bytes], packet: bytes) -> Image.Image | None:
+    data = b"".join(b"\0\0\0\1" + x for x in setup + _split(packet))
+    # OpenCV holds no reference to the stream: without the name it is freed and crashes
+    stream = io.BytesIO(data)
+    cap = cv2.VideoCapture(stream, cv2.CAP_FFMPEG, [])
+    try:
+        ok, frame = cap.read()
+    finally:
+        cap.release()
+    return Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)) if ok else None
+
+
+# ---- which ones ------------------------------------------------------------
+
+def nearest(keys: list[float], want: list[float]) -> list[int]:
+    """As many different key frames as wanted, or all there are, each near its place."""
+    if len(keys) <= len(want):
+        return list(range(len(keys)))
+    out, last = [], -1
+    for j, w in enumerate(want):
+        end = len(keys) - (len(want) - j)
+        last = min(range(last + 1, end + 1), key=lambda i, w=w: abs(keys[i] - w))
+        out.append(last)
+    return out
+
+
+def _packets(path: str, wanted: set[int]) -> dict[int, bytes]:
+    """The key frames with these numbers, from another pass over the file."""
+    out, n = {}, 0
+    cap = cv2.VideoCapture(path, cv2.CAP_FFMPEG, _RAW)
+    try:
+        while len(out) < len(wanted) and cap.grab():
+            if cap.get(cv2.CAP_PROP_LRF_HAS_KEY_FRAME):
+                if n in wanted:
+                    out[n] = cap.retrieve()[1].tobytes()
+                n += 1
+    finally:
+        cap.release()
+    return out
+
+
+def pictures(path: str | Path, count: int) -> dict | None:
+    """Up to ``count`` key frames of a video, those nearest to evenly spaced places, each
+    with its own time. None when OpenCV has to decode the video itself (see
+    ``media.extract_keyframes``): the file does not open here, it is neither HEVC nor H.264,
+    or it is H.264 with fewer than two key frames or one that cannot be drawn. HEVC is never
+    handed back.
+    """
+    path = str(path)
+    cap = cv2.VideoCapture(path, cv2.CAP_FFMPEG, _RAW)
+    try:
+        if not cap.isOpened():
+            return None
+        code = struct.pack("<I", int(cap.get(cv2.CAP_PROP_FOURCC)) & 0xFFFFFFFF)
+        if code not in HEVC and code not in H264:
+            return None
+        hevc = code in HEVC
+        fps, total = cap.get(cv2.CAP_PROP_FPS) or 0, int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        w, h = (int(cap.get(p)) or None for p in (cv2.CAP_PROP_FRAME_WIDTH,
+                                                  cv2.CAP_PROP_FRAME_HEIGHT))
+        turn = 0 if hevc else int(cap.get(cv2.CAP_PROP_ORIENTATION_META)) % 360
+        extra = cap.retrieve(None, int(cap.get(cv2.CAP_PROP_CODEC_EXTRADATA_INDEX)))[1]
+        setup = _setup(extra.tobytes(), hevc) if extra is not None else []
+        times, packets, n, end, held = [], {}, 0, 0.0, 0
+        while cap.grab():
+            n += 1
+            end = max(end, cap.get(cv2.CAP_PROP_POS_MSEC) / 1000)
+            if cap.get(cv2.CAP_PROP_LRF_HAS_KEY_FRAME):
+                if held < KEEP:
+                    packets[len(times)] = cap.retrieve()[1].tobytes()
+                    held += len(packets[len(times)])
+                times.append(cap.get(cv2.CAP_PROP_POS_MSEC) / 1000)
+    finally:
+        cap.release()
+    if not hevc and len(times) < 2:
+        return None
+    known, cut = _header(path)
+    turn = known or turn
+    if turn in (90, 270):
+        w, h = h, w
+    declared = total / fps if fps > 0 and total > 0 else None
+    out = {"codec": "hevc" if hevc else "h264", "frames": [], "asked": 0,
+           "info": {"duration": declared, "width": w, "height": h}, "no_decoder": False,
+           "cut": cut, "packets": n, "declared": total}
+    if not times:
+        return out
+    length = end if n < total * 0.98 or not declared else (total - 1) / fps
+    places = np.linspace(0, length, num=min(count, max(total, n)) or 1).tolist()
+    chosen = nearest([t - times[0] for t in times], places)
+    settings = {}
+    if hevc:
+        for source in (setup, _split(packets[0])):
+            if len({k[0] for k in settings}) < 3:
+                for x in _hevc_units(source):
+                    if _is_setting(x):
+                        settings[_setting(x)] = x
+    out["asked"] = len(chosen)
+    if missing := set(chosen) - set(packets):
+        packets.update(_packets(path, missing))
+    for i in chosen:
+        try:
+            im = _draw_hevc(settings, packets[i]) if hevc else _draw_h264(setup, packets[i])
+        except heicreader.Unavailable:
+            out["no_decoder"] = True
+            return out
+        except (heicreader.HeicReaderError, ValueError, KeyError, StopIteration, IndexError,
+                cv2.error):
+            im = None
+        if im is None:
+            continue
+        if not hevc:
+            # an odd size is stored one larger, and only the file says so
+            flat = (h, w) if turn in (90, 270) else (w, h)
+            if None not in flat and 0 <= im.width - flat[0] <= 1 and 0 <= im.height - flat[1] <= 1:
+                im = im.crop((0, 0, *flat))
+        if turn:
+            im = im.transpose({90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180,
+                               270: Image.Transpose.ROTATE_90}[turn])
+        out["frames"].append((times[i], im))
+    # OpenCV can also read an H.264 video from its start, so nothing is given up here
+    return out if hevc or len(out["frames"]) == len(chosen) else None
+
+
+def trouble(got: dict) -> str:
+    """What goes in the error column: why a video was not, or not wholly, looked at."""
+    if got["no_decoder"]:
+        return imaging.NOT_DECODED
+    drawn, asked = len(got["frames"]), got["asked"]
+    said = []
+    if got["cut"]:
+        said.append(f"the file is cut short, {got['packets']} of {got['declared']} frames "
+                    "are in it.")
+    elif not got["packets"]:
+        said.append("none of its frames could be read.")
+    if drawn < asked:
+        said.append(f"{drawn} of {asked} key frames could be drawn." if drawn else
+                    "no key frame could be drawn.")
+    return imaging.DAMAGED_VIDEO + " ".join(said) if said else ""

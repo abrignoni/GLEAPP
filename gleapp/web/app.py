@@ -828,8 +828,9 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
     # image; processing skips it every time, so it is not a failed file to retry.
     _retryable = ("error IS NOT NULL AND error NOT LIKE "
                   f"'{archive.PLACEHOLDER_ERROR}%' "
-                  # a photo that was partly read has its picture; the note stays
-                  f"AND NOT (thumb IS NOT NULL AND error LIKE '{imaging.PARTLY_READ}%')")
+                  # a photo or video that was partly read has its picture; the note stays
+                  f"AND NOT (thumb IS NOT NULL AND (error LIKE '{imaging.PARTLY_READ}%' "
+                  f"OR error LIKE '{imaging.DAMAGED_VIDEO}%'))")
 
     @app.post("/api/reprocess-errors")
     def reprocess_errors():
@@ -2275,9 +2276,9 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
         if counts["n_undecoded"]:
             region["region_warning"] = " ".join(filter(None, (
                 region["region_warning"],
-                f"{counts['n_undecoded']:,} HEIC photo(s) were not decoded: the computer that "
-                "processed them had no HEVC decoder. With one installed, Retry failed files "
-                "fills them in.")))
+                f"{counts['n_undecoded']:,} HEIC photo(s) or HEVC video(s) were not decoded: the "
+                "computer that processed them had no HEVC decoder. With one installed (see the manual, "
+                "What GLEAPP decodes), Retry failed files fills them in.")))
         return {
             "needs_case": False,
             "native": state["native"],

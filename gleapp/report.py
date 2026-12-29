@@ -20,7 +20,7 @@ from urllib.parse import quote
 from .db import is_uncategorized
 from . import archive, basemaps, categories, exocache, flags, imaging, provenance, staticmap, timeutil, vicdetails  # noqa: F401  (imaging: registers HEIF decoder)
 from .case import Case
-from .pipeline import heic_decoders, heic_undecoded
+from .pipeline import heic_decoders, undecoded
 
 # overview map size - shared so the clickable overlay in _overview_html always
 # lines up with what _render_report_maps actually asked staticmap.render for
@@ -672,15 +672,16 @@ _HTML_HEAD = """<!doctype html><html class="{blur_cls}"><head><meta charset="utf
 
 def heic_rows(case: Case, converted: bool) -> list[tuple[str, str]]:
     """For the header of the HTML and the LAVA report: what drew the case's HEIC photos,
-    how many were not decoded, and, with ``converted``, what made the JPEGs of HEIC photos
+    how many of them and of its videos were not decoded, and, with ``converted``, what made the JPEGs of HEIC photos
     this report holds. The report may be written on another computer than the case."""
     out = []
-    drawn, missing = heic_decoders(case), heic_undecoded(case)
+    drawn = heic_decoders(case)
     if drawn:
         out.append(("HEIC photos decoded in processing by", "; ".join(drawn)))
-    if missing:
-        out.append(("HEIC photos not decoded in processing", f"{missing:,} in the case: the computer that "
-                    "processed them had no HEVC decoder"))
+    for what, missing in zip(("HEIC photos", "Videos"), undecoded(case)):
+        if missing:
+            out.append((f"{what} not decoded in processing", f"{missing:,} in the case: the computer that "
+                        "processed them had no HEVC decoder"))
     if converted:
         out.append(("HEIC photos converted for this report by", imaging.heic_decoder()))
     return out
@@ -1255,6 +1256,9 @@ def _card_html(case: Case, d: dict, keys: list[str], thumb_root: Path,
                 thumb = (f"<a class='full' href='{html.escape(href, quote=True)}' target='_blank' "
                          f"rel='noopener' title='{tip}'>{thumb}</a>")
             img = f"<div class='thumbwrap'>{thumb}</div>"
+    elif is_video and media_dir is not None and full_videos:
+        # a video nothing could be drawn of, as an HEVC one processed without a decoder
+        original, _ = _copy_full_size(case, d, media_dir, want_video=True, want_image=False)
     elif d.get("kind") == "image" and media_dir is not None and full_images:
         # no picture in the case, as for a HEIC processed without a decoder: the
         # original still goes in, and a full-size JPEG if this computer can make one
@@ -1284,7 +1288,8 @@ def _card_html(case: Case, d: dict, keys: list[str], thumb_root: Path,
                          f"<span class='k'>{html.escape(lbl)}</span>"
                          f"<span class='v'>{shown}</span></div>")
     note = d.get("error") or ""
-    if "error" not in keys and note.startswith((imaging.NOT_DECODED, imaging.PARTLY_READ)):
+    if "error" not in keys and note.startswith(
+            (imaging.NOT_DECODED, imaging.PARTLY_READ, imaging.DAMAGED_VIDEO)):
         parts.append(f"<div class='f'><span class='k'>Picture</span>"
                      f"<span class='v'>{html.escape(note)}</span></div>")
     if (damage := d.get("heic_damage")) and damage != note:

@@ -19,10 +19,10 @@ from pathlib import Path
 def run(video: str, thumb_dir: str, count: int, screen: bool) -> dict:
     from . import detect
     from .hashing import perceptual_hashes
-    from .media import extract_keyframes, probe_video
+    from .media import extract_video
 
-    info = probe_video(video)
-    frames = extract_keyframes(video, Path(thumb_dir), count=count)
+    got = extract_video(video, Path(thumb_dir), count=count)
+    info, frames = got["info"], got["frames"]
     out_frames = []
     faces_max, skin_max = 0, 0.0
     for ts, name, pil in frames:
@@ -42,7 +42,8 @@ def run(video: str, thumb_dir: str, count: int, screen: bool) -> dict:
             ]
         out_frames.append(rec)
     return {"info": info, "frames": out_frames,
-            "faces": faces_max, "skin_ratio": skin_max}
+            "faces": faces_max, "skin_ratio": skin_max,
+            "error": got["error"]}
 
 
 def run_batch(list_file: str, thumb_dir: str, count: int, screen: bool) -> int:
