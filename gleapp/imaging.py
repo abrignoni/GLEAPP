@@ -31,7 +31,7 @@ Image.MAX_IMAGE_PIXELS = 400_000_000
 
 # The error column of such a file. A later run looks for files without a thumbnail,
 # so once there is a decoder it fills these in.
-NOT_DECODED = "Not decoded: this computer has no HEVC decoder."
+NOT_DECODED = "Not decoded: the computer that processed it had no HEVC decoder."
 # How the error of a photo that was only partly read starts. It has a thumbnail.
 PARTLY_READ = "Damaged photo: "
 STRIPED = "The missing parts are striped."
