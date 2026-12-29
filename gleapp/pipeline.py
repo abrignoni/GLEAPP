@@ -758,15 +758,15 @@ def _process_videos(case: Case, vids, *, force, keyframes, screen, workers, writ
         list(ex.map(do_chunk, chunks))
 
 
-def _heic_named(case: Case, thumb: str) -> int:
+def _heic_where(thumb: str) -> str:
     names = " OR ".join(f"lower(COALESCE(orig_name, path)) LIKE '%{e}'" for e in imaging.HEIC_EXTS)
-    return case.db.conn.execute(
-        f"SELECT COUNT(*) FROM files WHERE thumb {thumb} AND ({names})").fetchone()[0]
+    return f"thumb {thumb} AND ({names})"
 
 
 def heic_waiting(case: Case) -> int:
     """How many photos named as HEIC a run would try to decode."""
-    return _heic_named(case, "IS NULL")
+    return case.db.conn.execute(
+        f"SELECT COUNT(*) FROM files WHERE {_heic_where('IS NULL')}").fetchone()[0]
 
 
 def heic_undecoded(case: Case) -> int:
@@ -777,11 +777,14 @@ def heic_undecoded(case: Case) -> int:
 
 def heic_decoders(case: Case) -> list[str]:
     """What drew the HEIC photos of the case, one entry for each system it was processed
-    on. A case with thumbnails of HEIC photos and no record was made before there was one."""
+    on. A case with thumbnails of HEIC photos and no record was made before there was one.
+    There the bytes decide, since a JPEG can be named .heic, and nothing is said when no
+    such file can be opened, as in a case that reads from an archive."""
     known = case.db.get_meta("heic_decoders")
     if known:
         return json.loads(known)
-    return ["an earlier version of GLEAPP"] if _heic_named(case, "IS NOT NULL") else []
+    drawn = case.db.conn.execute(f"SELECT path FROM files WHERE {_heic_where('IS NOT NULL')}")
+    return ["an earlier version of GLEAPP"] if any(imaging.is_heic(r[0]) for r in drawn) else []
 
 
 def process(
@@ -828,12 +831,17 @@ def process(
 
     deferred: list[int] = []
     heic_drawn = False
-    # read before the run adds pictures; a run that draws every file again starts anew
-    heic_known = [] if force and not where else heic_decoders(case)
+    # read before the run adds pictures
+    heic_known = heic_decoders(case)
+    heic_now = imaging.heic_decoder()
 
     def _write(res: dict) -> None:
         nonlocal heic_drawn
-        heic_drawn = heic_drawn or res.get("heic", False)
+        if res.get("heic") and not heic_drawn:
+            # with the first one, so that a run that is stopped leaves the record too
+            heic_drawn = True
+            case.db.set_meta("heic_decoders", json.dumps(
+                [k for k in heic_known if k != heic_now] + [heic_now]))
         if res["status"] == "defer_video":
             # counted when the video pass writes it
             case.db.update_file(res["id"], **res["fields"])
@@ -905,10 +913,8 @@ def process(
                 _write(fut.result())
     finally:
         cv2.setNumThreads(cv_threads)  # pylint: disable=no-member
-    if heic_drawn:
-        now = imaging.heic_decoder()
-        case.db.set_meta("heic_decoders", json.dumps(
-            [k for k in heic_known if k != now] + [now]))
+    if heic_drawn and force and not where:       # every photo was drawn again
+        case.db.set_meta("heic_decoders", json.dumps([heic_now]))
     case.db.commit()
     if deferred:
         vids += [case.db.get_file(i) for i in deferred]

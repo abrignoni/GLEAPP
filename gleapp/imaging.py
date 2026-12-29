@@ -133,6 +133,10 @@ class HeicImageFile(ImageFile.ImageFile):
 
     def _open(self):
         data = self.fp.read()
+        if not _is_heic_head(data[:256]):
+            # Pillow asked with the first 16 bytes only, which leave out the other
+            # brands; this is the answer that makes it try its next opener
+            raise SyntaxError("not a HEIC, an AVIF under a general brand")
         im, note = _decode_heic(data)
         self._mode, self._size = im.mode, im.size
         self.im = im.im

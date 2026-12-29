@@ -6,16 +6,18 @@ in the place of GLEAPP's own."""
 
 from __future__ import annotations
 
+import contextlib
 import io
+import sqlite3
 import threading
 
 import heicreader
 import piexif
 import pillow_heif
 import pytest
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
-from gleapp import imaging, report
+from gleapp import imaging, lava, report
 from gleapp.case import Source, open_case
 from gleapp.metadata import extract_image
 from gleapp.pipeline import heic_decoders, heic_undecoded, heic_waiting, ingest_sources, process
@@ -107,7 +109,7 @@ def test_a_heic_opens_with_its_exif_upright(tmp_path, decoder):
     path.unlink()               # Windows refuses this while the file is open
 
 
-def test_an_avif_is_left_to_pillow():
+def test_an_avif_is_left_to_pillow(decoder):
     def head(major, *others):
         body = b"ftyp" + major + bytes(4) + b"".join(others)
         return (len(body) + 4).to_bytes(4, "big") + body
@@ -116,6 +118,10 @@ def test_an_avif_is_left_to_pillow():
     assert ok(head(b"mif1", b"mif1"))
     assert not ok(head(b"avif", b"mif1")) and not ok(head(b"mif1", b"mif1", b"avif"))
     assert not ok(head(b"isom")) and not ok(b"")
+    # Pillow asks with 16 bytes, which end before the other brands
+    decoder()
+    with pytest.raises(UnidentifiedImageError):
+        Image.open(io.BytesIO(head(b"mif1", b"mif1", b"avif") + bytes(64)))
 
 
 @pytest.mark.parametrize("fault", [NONE, CUT])
@@ -177,6 +183,50 @@ def test_an_older_case_does_not_credit_the_new_decoder(tmp_path, decoder):
         assert heic_decoders(case) == [old, now]
         process(case, force=True, workers=1, screen=False)
         assert heic_decoders(case) == [now], "every picture was drawn again"
+    finally:
+        case.close()
+
+
+def test_a_jpeg_named_heic_credits_no_decoder(tmp_path):
+    case = _case(tmp_path)
+    try:
+        Image.new("RGB", (64, 48), RED).save(tmp_path / "ev" / "a.heic", "JPEG")
+        ingest_sources(case, [Source(name="ev", path=str(tmp_path / "ev"), include_other=True)])
+        process(case, workers=1, screen=False)
+        assert [bool(r["thumb"]) for r in case.db.iter_files()] == [True]
+        assert not heic_decoders(case)
+    finally:
+        case.close()
+
+
+def test_a_stopped_run_leaves_the_decoder_on_record(tmp_path, decoder):
+    decoder()
+    case = _case(tmp_path, *[f"{i}.heic" for i in range(25)])
+
+    def stop(*_a):
+        raise KeyboardInterrupt
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            process(case, workers=1, screen=False, progress=stop)
+        assert heic_decoders(case) == [imaging.heic_decoder()]
+    finally:
+        case.close()
+
+
+def test_a_report_says_what_it_found_damaged_itself(tmp_path, monkeypatch, decoder):
+    decoder(NONE)
+    monkeypatch.setattr(heicreader, "available", lambda *a: False)
+    case = _case(tmp_path, "a.heic")
+    damage = f"{imaging.PARTLY_READ}1 of 2 parts could be read. {imaging.STRIPED}"
+    try:
+        process(case, workers=1, screen=False)
+        decoder(CUT, part=(1, 2))                   # the report is written where there is one
+        page = _html(case, tmp_path)
+        assert imaging.NOT_DECODED in page and page.count(damage) == 1
+        lava.export_lava(case, tmp_path / "lava", maps=False)
+        with contextlib.closing(sqlite3.connect(tmp_path / "lava" / lava.LAVA_DB_NAME)) as db:
+            errors = [e for (e,) in db.execute("SELECT error FROM media_files")]
+        assert errors == [f"{imaging.NOT_DECODED} In this report: {damage}"]
     finally:
         case.close()
 

@@ -1154,13 +1154,14 @@ def _fullview_jpeg(case: Case, d: dict, max_px: int = 2000,
         try:
             with Image.open(src) as im:
                 im.load()
-                heic = im.format == "HEIF"
+                heic, damage = im.format == "HEIF", im.info.get("heic")
                 im = im.convert("RGB")
             if max(im.size) > max_px:
                 im.thumbnail((max_px, max_px))
             buf = io.BytesIO()
             im.save(buf, "JPEG", quality=82)
             d["heic_converted"] = heic          # for the report's header
+            d["heic_damage"] = damage           # for the card: the case may not know it
             return buf.getvalue()
         except Exception:  # noqa: BLE001 - try the next candidate
             continue
@@ -1286,6 +1287,9 @@ def _card_html(case: Case, d: dict, keys: list[str], thumb_root: Path,
     if "error" not in keys and note.startswith((imaging.NOT_DECODED, imaging.PARTLY_READ)):
         parts.append(f"<div class='f'><span class='k'>Picture</span>"
                      f"<span class='v'>{html.escape(note)}</span></div>")
+    if (damage := d.get("heic_damage")) and damage != note:
+        parts.append(f"<div class='f'><span class='k'>Full size picture</span>"
+                     f"<span class='v'>{html.escape(damage)}</span></div>")
     if full:
         parts.append(f"<div class='f'><span class='k'>Full size</span><span class='v'>"
                      f"<a href='{html.escape(full, quote=True)}' target='_blank' "
