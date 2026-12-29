@@ -80,6 +80,11 @@ def _case(tmp_path, *files):
     return case
 
 
+def _html(case, tmp_path, full_images=True):
+    page = report.export_html(case, tmp_path / "r.html", full_images=full_images, maps=False)
+    return page.read_text(encoding="utf-8")
+
+
 NONE = heicreader.Unavailable("no decoder")
 CUT = heicreader.CutShort("the file ends early")
 
@@ -128,14 +133,50 @@ def test_without_a_decoder_only_the_picture_is_missing(tmp_path, monkeypatch, de
             assert row["created_dt"] == "2024-05-06T07:08:09"
             assert (row["gps_lat"], row["gps_lon"]) == (10.5, 20.25)
         assert heic_undecoded(case) == 2 and not heic_decoders(case)
-        assert [k for k, _ in report.heic_rows(case)] == ["HEIC photos not decoded"]
+        assert [k for k, _ in report.heic_rows(case, False)] == ["HEIC photos not decoded in processing"]
+
+        page = _html(case, tmp_path)
+        assert page.count("open the original") == 2 and "open the picture" not in page
+        assert page.count(imaging.NOT_DECODED) == 2
+        assert len(list((tmp_path / "r_media").iterdir())) == 2
 
         decoder()                                   # installed since
+        assert _html(case, tmp_path).count("open the picture") == 2
+        here = "HEIC photos converted for this report by</td><td>" + imaging.heic_decoder()
+        assert here in _html(case, tmp_path), "the case has no decoder on record"
         assert process(case, workers=2, screen=False).processed == 2
         for row in case.db.iter_files():
             assert row["thumb"] and row["phash"] and row["error"] is None
         assert heic_undecoded(case) == 0 and heic_waiting(case) == 0
-        assert report.heic_rows(case) == [("HEIC photos decoded by", imaging.heic_decoder())]
+        assert report.heic_rows(case, False) == [
+            ("HEIC photos decoded in processing by", imaging.heic_decoder())]
+        assert here in _html(case, tmp_path)
+        assert here not in _html(case, tmp_path, full_images=False)
+        decoder(NONE)                               # the report made on another computer
+        assert here not in _html(case, tmp_path)
+        assert len(list((tmp_path / "r_media").iterdir())) == 2, "the originals are there"
+    finally:
+        case.close()
+
+
+def test_an_older_case_does_not_credit_the_new_decoder(tmp_path, decoder):
+    decoder()
+    case = _case(tmp_path, "a.heic")
+    old, now = "an earlier version of GLEAPP", imaging.heic_decoder()
+    try:
+        process(case, workers=1, screen=False)
+        case.db.conn.execute("DELETE FROM meta WHERE key='heic_decoders'")
+        assert heic_decoders(case) == [old]
+        process(case, workers=1, screen=False)      # nothing new to draw
+        assert heic_decoders(case) == [old]
+        later = tmp_path / "later"
+        later.mkdir()
+        _heic(later / "b.heic", (10, 20, 30))
+        ingest_sources(case, [Source(name="later", path=str(later), include_other=True)])
+        process(case, workers=1, screen=False)
+        assert heic_decoders(case) == [old, now]
+        process(case, force=True, workers=1, screen=False)
+        assert heic_decoders(case) == [now], "every picture was drawn again"
     finally:
         case.close()
 

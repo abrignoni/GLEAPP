@@ -758,11 +758,15 @@ def _process_videos(case: Case, vids, *, force, keyframes, screen, workers, writ
         list(ex.map(do_chunk, chunks))
 
 
-def heic_waiting(case: Case) -> int:
-    """How many photos named as HEIC a run would try to decode."""
+def _heic_named(case: Case, thumb: str) -> int:
     names = " OR ".join(f"lower(COALESCE(orig_name, path)) LIKE '%{e}'" for e in imaging.HEIC_EXTS)
     return case.db.conn.execute(
-        f"SELECT COUNT(*) FROM files WHERE thumb IS NULL AND ({names})").fetchone()[0]
+        f"SELECT COUNT(*) FROM files WHERE thumb {thumb} AND ({names})").fetchone()[0]
+
+
+def heic_waiting(case: Case) -> int:
+    """How many photos named as HEIC a run would try to decode."""
+    return _heic_named(case, "IS NULL")
 
 
 def heic_undecoded(case: Case) -> int:
@@ -773,8 +777,11 @@ def heic_undecoded(case: Case) -> int:
 
 def heic_decoders(case: Case) -> list[str]:
     """What drew the HEIC photos of the case, one entry for each system it was processed
-    on. Empty for a case with none, or processed before this was recorded."""
-    return json.loads(case.db.get_meta("heic_decoders") or "[]")
+    on. A case with thumbnails of HEIC photos and no record was made before there was one."""
+    known = case.db.get_meta("heic_decoders")
+    if known:
+        return json.loads(known)
+    return ["an earlier version of GLEAPP"] if _heic_named(case, "IS NOT NULL") else []
 
 
 def process(
@@ -821,6 +828,8 @@ def process(
 
     deferred: list[int] = []
     heic_drawn = False
+    # read before the run adds pictures; a run that draws every file again starts anew
+    heic_known = [] if force and not where else heic_decoders(case)
 
     def _write(res: dict) -> None:
         nonlocal heic_drawn
@@ -897,9 +906,9 @@ def process(
     finally:
         cv2.setNumThreads(cv_threads)  # pylint: disable=no-member
     if heic_drawn:
-        known, now = heic_decoders(case), imaging.heic_decoder()
-        if now not in known:
-            case.db.set_meta("heic_decoders", json.dumps(known + [now]))
+        now = imaging.heic_decoder()
+        case.db.set_meta("heic_decoders", json.dumps(
+            [k for k in heic_known if k != now] + [now]))
     case.db.commit()
     if deferred:
         vids += [case.db.get_file(i) for i in deferred]

@@ -1781,7 +1781,7 @@ def _write_screen_output(case: Case, dest: Path, *, writer: "_Writer",
         ("Media files in the report", f"{writer.media_written:,}"),
         ("Media bytes in the report", f"{writer.media_bytes:,}"),
         ("HEIC/HEIF placed as JPEG", f"{writer.heif_converted:,}"),
-        *heic_rows(case),
+        *heic_rows(case, writer.heif_converted > 0),
         ("Media column holds",
          "GLEAPP thumbnails" if thumbs else "the files themselves"),
     ]
