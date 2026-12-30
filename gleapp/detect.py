@@ -39,9 +39,25 @@ _tls = threading.local()           # per-thread YuNet/SFace (hold per-call state
 MATCH_THRESHOLD = 0.363
 
 
+# A picture is converted this many rows at a time. Each step makes a full copy of what it
+# is given, and several of a very large picture took more memory than its decode.
+_ROWS = 1024
+
+
+def _bgr_strips(img: Image.Image):
+    """The picture as OpenCV takes it, from the top: the first row of a strip, and the strip."""
+    for top in range(0, img.height, _ROWS):
+        strip = img.crop((0, top, img.width, min(top + _ROWS, img.height)))
+        if strip.mode != "RGB":
+            strip = strip.convert("RGB")
+        yield top, cv2.cvtColor(np.asarray(strip), cv2.COLOR_RGB2BGR)
+
+
 def _to_cv(img: Image.Image) -> np.ndarray:
-    arr = np.array(img.convert("RGB"))
-    return cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+    out = np.empty((img.height, img.width, 3), np.uint8)
+    for top, strip in _bgr_strips(img):
+        out[top:top + len(strip)] = strip
+    return out
 
 
 def face_backend() -> str:
@@ -168,16 +184,17 @@ def detect_faces(img: Image.Image) -> list[dict]:
 
 def skin_ratio(img: Image.Image) -> float:
     """Fraction of pixels in a broad skin-tone band. Says nothing about content."""
-    cv = _to_cv(img)
-    if cv.size == 0:
+    if not img.width or not img.height:
         return 0.0
     try:
-        hsv = cv2.cvtColor(cv, cv2.COLOR_BGR2HSV)
-        ycrcb = cv2.cvtColor(cv, cv2.COLOR_BGR2YCrCb)
-        m_hsv = cv2.inRange(hsv, (0, 30, 60), (25, 170, 255))
-        m_ycc = cv2.inRange(ycrcb, (0, 135, 85), (255, 180, 135))
-        mask = cv2.bitwise_and(m_hsv, m_ycc)
-        return round(float(np.count_nonzero(mask)) / mask.size, 4)
+        found = 0
+        for _top, cv in _bgr_strips(img):          # each pixel is judged by itself
+            hsv = cv2.cvtColor(cv, cv2.COLOR_BGR2HSV)
+            ycrcb = cv2.cvtColor(cv, cv2.COLOR_BGR2YCrCb)
+            m_hsv = cv2.inRange(hsv, (0, 30, 60), (25, 170, 255))
+            m_ycc = cv2.inRange(ycrcb, (0, 135, 85), (255, 180, 135))
+            found += int(np.count_nonzero(cv2.bitwise_and(m_hsv, m_ycc)))
+        return round(float(found) / (img.width * img.height), 4)
     except cv2.error:
         return 0.0
 

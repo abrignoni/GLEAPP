@@ -83,7 +83,7 @@ def test_a_picture_that_needs_too_much_is_not_decoded(tmp_path, memory, monkeypa
 
     page = report.export_html(case, tmp_path / "r.html", full_images=True, maps=False)
     text = page.read_text(encoding="utf-8")
-    assert row["error"] in text and "at most half of the memory" in text
+    assert row["error"] in text and "at most three quarters of the memory" in text
     assert [p.read_bytes() for p in page.parent.rglob(f"1_a{path.suffix}")] == [path.read_bytes()]
     lava.export_lava(case, tmp_path / "out")
     assert path.read_bytes() in {p.read_bytes() for p in (tmp_path / "out").rglob(f"*{path.suffix}")}
@@ -120,7 +120,7 @@ def test_a_reduced_jpeg_in_several_scans_is_asked_too(tmp_path, memory, monkeypa
     monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 50_000)
     _write(tmp_path / "ev" / "a.jpg")
     _write(tmp_path / "ev" / "b.jpg", progressive=True)
-    memory(2_000_000)
+    memory(1_500_000)
     case = _case(tmp_path)
     rows = {r["orig_name"] or r["path"][-5:]: r for r in case.db.iter_files()}
     assert rows["a.jpg"]["thumb"] and not rows["a.jpg"]["error"]
@@ -135,7 +135,7 @@ def test_the_viewer_and_the_report_ask_on_their_own_computer(tmp_path, memory, m
     memory(64_000_000_000)
     case = _case(tmp_path)
     assert _one(case)["thumb"]
-    memory(2_000_000)
+    memory(1_500_000)
     page = report.export_html(case, tmp_path / "r.html", full_images=True, maps=False)
     assert [p.read_bytes() for p in page.parent.rglob("1_a*")] == [path.read_bytes()]
     case.close()
@@ -272,3 +272,31 @@ def test_very_large_pictures_are_processed_one_at_a_time(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "perceptual_hashes", hashes)
     case = _case(tmp_path, workers=4)
     assert most[0] == 1 and all(r["thumb"] for r in case.db.iter_files())
+
+
+def test_screening_in_strips_is_the_same_as_whole(monkeypatch):
+    """A very large picture is converted some rows at a time: no row may be lost or judged
+    twice, also when the last strip has one."""
+    # pylint: disable=no-member
+    import cv2
+    import numpy as np
+    from gleapp import detect
+    monkeypatch.setattr(detect, "_ROWS", 16)
+    rng = np.random.default_rng(1)
+    for height in (1, 2, 15, 16, 17, 31, 32, 33, 100):
+        for mode in ("RGB", "RGBA", "L", "P", "CMYK"):
+            im = Image.fromarray(rng.integers(0, 255, (height, 23, 3), dtype=np.uint8)).convert(mode)
+            whole = cv2.cvtColor(np.array(im.convert("RGB")), cv2.COLOR_RGB2BGR)
+            assert np.array_equal(detect._to_cv(im), whole)      # pylint: disable=protected-access
+            masks = [cv2.inRange(cv2.cvtColor(whole, to), low, high) for to, low, high in (
+                (cv2.COLOR_BGR2HSV, (0, 30, 60), (25, 170, 255)),
+                (cv2.COLOR_BGR2YCrCb, (0, 135, 85), (255, 180, 135)))]
+            assert detect.skin_ratio(im) == round(float((masks[0] & masks[1] > 0).mean()), 4)
+
+
+def test_three_quarters_of_the_memory(tmp_path, memory):
+    path = _write(tmp_path / "a.png")                 # 480,000 pixels at 8 bytes
+    memory(5_200_000)
+    assert imaging.load_any(path).size == SIZE and not imaging.refusal(path)
+    memory(5_100_000)
+    assert imaging.refusal(path).startswith(imaging.NOT_SHOWN)
