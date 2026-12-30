@@ -93,6 +93,13 @@ jobs:
           python -m pip install --prefer-binary -e ".[build]"
           python -c "import cv2; print('cv2', cv2.__version__, cv2.__file__)"
 
+      # Each system says its memory in its own way, and the test suite runs on Linux only.
+      # Without an answer GLEAPP would decode every picture, however large it says it is.
+      - name: The memory of the computer is read
+        shell: bash
+        run: |
+          python -c "from gleapp.imaging import computer_memory as m; print(m()); assert m() > 1e9"
+
       # Windows ships only the single-file executable, in its portable zip; see release.yml.
       # The Inno Setup installer is no longer built here, since no release carries it.
       - name: Phase 1, the executable

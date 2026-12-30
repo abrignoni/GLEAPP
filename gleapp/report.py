@@ -1153,7 +1153,7 @@ def _fullview_jpeg(case: Case, d: dict, max_px: int = 2000,
     """
     for src in _fullview_candidates(case, d, local):
         try:
-            with imaging.open_image(src) as im:
+            with imaging.turn(src), imaging.open_image(src) as im:
                 im.load()
                 heic, damage = im.format == "HEIF", im.info.get("heic")
                 size = im.info.get(imaging.FULL_SIZE)
@@ -1297,9 +1297,11 @@ def _card_html(case: Case, d: dict, keys: list[str], thumb_root: Path,
     note = d.get("error") or ""
     if "error" not in keys and note.startswith(
             (imaging.NOT_DECODED, imaging.PARTLY_READ, imaging.DAMAGED_VIDEO,
-             imaging.NOT_DRAWN, imaging.DAMAGED_EXIF)):
+             imaging.NOT_DRAWN, imaging.DAMAGED_EXIF, imaging.NOT_SHOWN)):
+        why = (f"<span class='dinfo' title='{html.escape(imaging.MEMORY_NOTE, quote=True)}'>"
+               "ⓘ</span>" if note.startswith(imaging.NOT_SHOWN) else "")
         parts.append(f"<div class='f'><span class='k'>Picture</span>"
-                     f"<span class='v'>{html.escape(note)}</span></div>")
+                     f"<span class='v'>{html.escape(note)}{why}</span></div>")
     if (damage := d.get("heic_damage")) and damage != note:
         parts.append(f"<div class='f'><span class='k'>Full size picture</span>"
                      f"<span class='v'>{html.escape(damage)}</span></div>")

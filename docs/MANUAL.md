@@ -1525,6 +1525,8 @@ the MD5, VIC MediaID, size and other metadata:
 | *Damaged video: the file is cut short, about 371 of 743 frames are in it.* | The MP4 or MOV file ends before its own index does. The pictures come from the part that is there. |
 | *Key frames not drawn: 1 of 6. ...* | The decoder of the computer could not read that many of the pictures it was asked for: they are damaged, or of a kind it does not support. If none could be drawn, another computer may be able to. A decoder does not notice all damage, so a picture that looks garbled may have no such note. |
 | *Damaged photo: 40 of 48 parts could be read. The missing parts are striped.* | Part of a HEIC is damaged or missing. The thumbnail shows what could be read, with gray stripes over the rest. It is left out of visual stacks and near-duplicate clusters. |
+| *Not shown: needs about 10 GB of memory.* | GLEAPP decodes a picture only when that needs at most half of the memory of the computer. The need is estimated from the picture's header before anything is decoded. Hashes, dimensions, date, camera and place are still read. On a computer with more memory, **Retry failed files** fills these files in. |
+| *Too large to show: 1,000,000,000 pixels.* | The picture is above 800 million pixels. A JPEG above that is shown at an eighth of its width and height, which its details say; other formats are not decoded. |
 | *Audio-frame fragment* / *gzip-compressed web-cache data* | Not an image or video at all, despite the extension. |
 
 A video that holds both its MP4 header (`moov`) and its media data (`mdat`) but still
