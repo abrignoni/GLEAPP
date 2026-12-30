@@ -205,6 +205,46 @@ def test_the_size_a_heic_states(tmp_path):
     assert imaging.heic_size(data[:40]) is None
 
 
+def _box(kind, *parts):
+    body = b"".join(parts)
+    return (8 + len(body)).to_bytes(4, "big") + kind + body
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_the_size_is_of_the_picture_that_is_shown(wide):
+    """A larger one beside it, turned another way, does not count."""
+    n = 4 if wide else 2
+    held = [_box(b"ispe", bytes(4), (9000).to_bytes(4, "big"), (7000).to_bytes(4, "big")),
+            _box(b"ispe", bytes(4), (800).to_bytes(4, "big"), (600).to_bytes(4, "big")),
+            _box(b"irot", b"\1"), _box(b"irot", b"\0")]
+    # the version says how long the number of an item is, the flags that of a property
+    def entry(item, *its):
+        return (item.to_bytes(n, "big") + bytes([len(its)])
+                + b"".join((i | 0x8000).to_bytes(2, "big") if wide else bytes([i | 0x80])
+                           for i in its))
+    whose = _box(b"ipma", bytes([wide, 0, 0, wide]), (2).to_bytes(4, "big"),
+                 entry(1, 1, 4), entry(2, 2, 3))
+    data = _box(b"ftyp", b"heic") + _box(
+        b"meta", bytes(4), _box(b"pitm", bytes([wide, 0, 0, 0]), (2).to_bytes(n, "big")),
+        _box(b"iprp", _box(b"ipco", *held), whose))
+    assert imaging.heic_size(data) == (600, 800)
+
+
+def test_a_picture_in_a_snapchat_bundle_says_so_too(tmp_path, memory, monkeypatch):
+    from gleapp import lzc
+    data = _write(tmp_path / "a.jpg").read_bytes()
+    small = _write(tmp_path / "b.jpg", quality=20).read_bytes()
+    with Image.open(io.BytesIO(small)) as im:
+        im.resize((100, 100)).save(tmp_path / "b.jpg")
+    small = (tmp_path / "b.jpg").read_bytes()
+    monkeypatch.setattr(lzc, "_embedded_media",
+                        lambda _p: iter([("image", "jpg", small), ("image", "jpg", data)]))
+    (tmp_path / "ev").mkdir()
+    (tmp_path / "ev" / "c.jpg").write_bytes(lzc.LZC_MAGIC + bytes(64))
+    memory(1_000_000)
+    assert _one(_case(tmp_path))["error"] == "Not shown: needs about 1 GB of memory."
+
+
 def test_a_heic_above_the_limit_is_refused_before_its_decode(tmp_path, monkeypatch):
     path = _write(tmp_path / "a.heic")
     monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 50_000)

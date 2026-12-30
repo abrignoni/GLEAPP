@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import functools
+import io
 import math
 import os
 import platform
@@ -304,25 +305,51 @@ def _boxes(data: bytes, start: int, end: int):
         start = stop
 
 
-def heic_size(data: bytes) -> tuple[int, int] | None:
-    """The width and height a HEIC states, as it is shown, without a decode. The largest of
-    those in it: the parts it is stored in and its small pictures have their own."""
-    sizes, quarter = [(0, 0)], False
+def _heic_primary(data: bytes) -> list[tuple[bytes, bytes]]:
+    """The properties of the picture a HEIC shows: their kind and content. A file can hold
+    other pictures, each with its own (ISO/IEC 14496-12: ``pitm`` names the item shown,
+    ``ipma`` says which of the properties in ``ipco`` are whose)."""
+    boxes = {}
     for kind, at, stop in _boxes(data, 0, len(data)):
-        if kind != b"meta":
-            continue
-        for inner, at2, stop2 in _boxes(data, at + 4, stop):
-            for prop, at3, stop3 in _boxes(data, at2, stop2) if inner == b"iprp" else ():
-                for name, at4, stop4 in _boxes(data, at3, stop3) if prop == b"ipco" else ():
-                    if name == b"ispe" and stop4 - at4 >= 12:
-                        sizes.append((int.from_bytes(data[at4 + 4:at4 + 8], "big"),
-                                      int.from_bytes(data[at4 + 8:at4 + 12], "big")))
-                    elif name == b"irot" and stop4 > at4:
-                        quarter = bool(data[at4] & 1)
-    width, height = max(sizes, key=lambda s: s[0] * s[1])
-    if not width * height:
+        if kind == b"meta":
+            boxes.update((k, data[i:j]) for k, i, j in _boxes(data, at + 4, stop))
+    inside = boxes.get(b"iprp", b"")
+    lists = {k: inside[i:j] for k, i, j in _boxes(inside, 0, len(inside))}
+    held = lists.get(b"ipco", b"")
+    properties = [(k, held[i:j]) for k, i, j in _boxes(held, 0, len(held))]
+    first = boxes.get(b"pitm", b"")
+    shown = int.from_bytes(first[4:8 if first[:1] != b"\0" else 6], "big")
+
+    whose = io.BytesIO(lists.get(b"ipma", b""))
+
+    def number(size: int) -> int:
+        got = whose.read(size)
+        if len(got) < size:
+            raise EOFError
+        return int.from_bytes(got, "big")
+    with contextlib.suppress(EOFError):
+        version, flags = number(1), number(3)
+        for _ in range(number(4)):
+            item = number(4 if version else 2)
+            # the top bit of each says whether a reader has to know the property
+            its = [number(2) & 0x7FFF if flags & 1 else number(1) & 0x7F
+                   for _ in range(number(1))]
+            if item == shown:
+                return [properties[n - 1] for n in its if 0 < n <= len(properties)]
+    return []
+
+
+def heic_size(data: bytes) -> tuple[int, int] | None:
+    """The width and height a HEIC states, as it is shown, without a decode."""
+    size, quarter = None, False
+    for kind, body in _heic_primary(data):
+        if kind == b"ispe" and len(body) >= 12:
+            size = int.from_bytes(body[4:8], "big"), int.from_bytes(body[8:12], "big")
+        elif kind == b"irot" and body:
+            quarter = bool(body[0] & 1)
+    if not size or not size[0] * size[1]:
         return None
-    return (height, width) if quarter else (width, height)
+    return size[::-1] if quarter else size
 
 
 def _striped(im: Image.Image) -> Image.Image:
