@@ -71,7 +71,8 @@ def open_image(src: str | Path) -> Image.Image:
         with contextlib.suppress(SyntaxError):           # not a JPEG
             im = JpegImagePlugin.JpegImageFile(src)      # the limit is Image.open's
             im.info[FULL_SIZE] = im.size
-            im.draft(None, shown_size(*im.size))
+            # rounded down: a side rounded up makes Pillow choose a quarter
+            im.draft(None, (im.width // _EIGHTH, im.height // _EIGHTH))
             return im
         raise
 

@@ -81,6 +81,14 @@ def test_the_reduced_picture_groups_with_the_whole(tmp_path):
     assert hamming(row["phash"], whole["phash"]) <= 6 and hamming(row["dhash"], whole["dhash"]) <= 8
 
 
+@pytest.mark.usefixtures("lowered")
+@pytest.mark.parametrize("size", [(800, 600), (801, 600), (800, 601), (799, 607), (807, 599)])
+def test_the_reduced_size_is_the_one_stated(tmp_path, size):
+    _picture().resize(size).save(tmp_path / "a.jpg")
+    with imaging.load_any(tmp_path / "a.jpg") as im:
+        assert im.size == imaging.shown_size(*size) and im.info[imaging.FULL_SIZE] == size
+
+
 def test_a_jpeg_below_the_limit_is_decoded_whole(tmp_path):
     case, row = _case(tmp_path, a_jpg={})
     assert (row["width"], row["height"]) == FULL
