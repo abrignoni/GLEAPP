@@ -28,7 +28,7 @@ from .case import Case, Source
 from .hashing import crypto_hashes, perceptual_hashes
 from .ingest import VIDEO_EXTS, _head, classify, is_document, scan, sniff_kind
 from .media import extract_video_isolated, make_image_thumb
-from .metadata import extract_image, extract_undecoded_heic
+from .metadata import extract_image, extract_undecoded
 from . import videometa
 
 # process()'s "reason" values, purely to label its audit-log entry so the
@@ -364,34 +364,35 @@ def _process_one_at(thumb_dir, row, local: str, *, force: bool, keyframes: int,
                 upd["kind"] = sniffed
 
         if kind == "image":
-            try:
-                im = imaging.load_for_processing(decode_path, name=imaging.evidence_name(row))
-            except imaging.HeicError:
-                # the date, the camera and the place need no decoder
-                upd.update({k: v for k, v in extract_undecoded_heic(decode_path).items()
-                            if v is not None})
-                raise
-            heic = im.info.get("heic")       # None: not a HEIC; a text: only partly read
-            trouble = im.info.get(imaging.EXIF_NOTE)
-            try:
-                upd.update(perceptual_hashes(im))
-                if heic and heic.endswith(imaging.STRIPED):
-                    # photos that are mostly stripes look alike, and a stack would hide
-                    # all but one of them
-                    upd.update(ahash=None, phash=None, dhash=None)
-                meta = extract_image(decode_path, im)
-                upd.update({k: v for k, v in meta.items() if v is not None})
-                # "captured" is EXIF/embedded only - never a filesystem time
-                upd["created_dt"] = keep_dt(meta.get("created_dt"))
-                thumb = make_image_thumb(path, thumb_dir, im, replace=force)
-                if thumb:
-                    upd["thumb"] = thumb
-                if screen:
-                    s = detect.screen(im)
-                    faces_detected = s.pop("face_records", [])
-                    upd.update(s)
-            finally:
-                im.close()
+            with imaging.turn(decode_path):     # until the picture is closed
+                try:
+                    im = imaging.load_for_processing(decode_path, name=imaging.evidence_name(row))
+                except (imaging.HeicError, imaging.TooMuchMemory) as exc:
+                    # the date, the camera and the place need no decoder
+                    meta = extract_undecoded(decode_path, getattr(exc, "size", None))
+                    upd.update({k: v for k, v in meta.items() if v is not None})
+                    raise
+                heic = im.info.get("heic")       # None: not a HEIC; a text: only partly read
+                trouble = im.info.get(imaging.EXIF_NOTE)
+                try:
+                    upd.update(perceptual_hashes(im))
+                    if heic and heic.endswith(imaging.STRIPED):
+                        # photos that are mostly stripes look alike, and a stack would hide
+                        # all but one of them
+                        upd.update(ahash=None, phash=None, dhash=None)
+                    meta = extract_image(decode_path, im)
+                    upd.update({k: v for k, v in meta.items() if v is not None})
+                    # "captured" is EXIF/embedded only - never a filesystem time
+                    upd["created_dt"] = keep_dt(meta.get("created_dt"))
+                    thumb = make_image_thumb(path, thumb_dir, im, replace=force)
+                    if thumb:
+                        upd["thumb"] = thumb
+                    if screen:
+                        s = detect.screen(im)
+                        faces_detected = s.pop("face_records", [])
+                        upd.update(s)
+                finally:
+                    im.close()
 
         elif kind == "video" and defer_video and decode_path == local:
             # Found to be a video only now (registered as something else, as a

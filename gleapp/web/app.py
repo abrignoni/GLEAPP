@@ -423,6 +423,8 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
             if shown:
                 d["shown"] = imaging.shown_text(shown, (d["width"], d["height"]))
                 d["shown_note"] = imaging.REDUCED_NOTE
+        if (d["error"] or "").startswith(imaging.NOT_SHOWN):
+            d["error_note"] = imaging.MEMORY_NOTE
         d["has_keyframes"] = bool(
             case.db.conn.execute(
                 "SELECT 1 FROM keyframes WHERE file_id=? LIMIT 1", (d["id"],)
@@ -1433,8 +1435,9 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
         if not cache.exists() and not imaging.transcode_isolated(
                 p, cache, max_side=max(large) if large else 2200,
                 name=imaging.evidence_name(r)):
-            abort(415, description=f"{p.suffix or 'this file'} can't be displayed "
-                  "(proprietary Apple asset / unknown codec)")
+            abort(415, description=imaging.refusal(p) or (
+                f"{p.suffix or 'this file'} can't be displayed "
+                "(proprietary Apple asset / unknown codec)"))
         return send_file(cache, mimetype="image/jpeg", conditional=True)
 
     @app.get("/api/file/<int:file_id>/keyframes")

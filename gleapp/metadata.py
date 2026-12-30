@@ -126,12 +126,24 @@ def extract_image(path: str | Path, img: Image.Image | None = None) -> dict[str,
     return _with_xmp(path, out)
 
 
-def extract_undecoded_heic(path: str | Path) -> dict[str, Any]:
-    """Capture time, GPS and camera of a HEIC that could not be decoded."""
-    out: dict[str, Any] = {"created_dt": None, "gps_lat": None, "gps_lon": None,
-                           "camera": None}
+def extract_undecoded(path: str | Path, size: tuple[int, int] | None = None) -> dict[str, Any]:
+    """Capture time, GPS and camera of a picture that was not decoded, and its width and
+    height when ``size`` says what its header does."""
+    out: dict[str, Any] = {"width": None, "height": None, "created_dt": None,
+                           "gps_lat": None, "gps_lon": None, "camera": None}
+    if size:
+        out["width"], out["height"] = size
     try:
-        exif = imaging.heic_exif(path)
+        if imaging.is_heic(path):
+            exif = imaging.heic_exif(path)
+        else:
+            with imaging.open_header(path) as im:
+                exif = Image.Image.getexif(im)       # a PNG's own would decode it
+                if size and im.format == "TIFF":     # a newer Pillow has turned its size
+                    size = im.tag_v2[256], im.tag_v2[257]
+                    out["width"], out["height"] = size
+            if size and exif.get(ExifTags.Base.Orientation) in (5, 6, 7, 8):
+                out["height"], out["width"] = size
     # pylint: disable-next=broad-exception-caught
     except Exception:  # noqa: BLE001 - damaged Exif: the XMP may still have some of it
         exif = None

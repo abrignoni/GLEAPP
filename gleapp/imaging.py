@@ -8,11 +8,16 @@ opens images gets the same behaviour.
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import functools
+import io
+import math
 import os
 import platform
 import re
 import struct
 import sys
+import threading
 import zlib
 from pathlib import Path
 
@@ -63,11 +68,14 @@ def shown_text(shown: tuple[int, int], full: tuple[int, int]) -> str:
     return f"Shown at {shown[0]:,} x {shown[1]:,} of {full[0]:,} x {full[1]:,} pixels"
 
 
-def open_image(src: str | Path) -> Image.Image:
-    """``Image.open``, and a JPEG above the limit set to be decoded at the reduced size."""
+def open_header(src) -> Image.Image:
+    """``Image.open``, and a JPEG above the limit set to be decoded at the reduced size.
+    Nothing is decoded yet, except a HEIC."""
     try:
         return Image.open(src)
     except Image.DecompressionBombError:
+        if hasattr(src, "seek"):
+            src.seek(0)
         with contextlib.suppress(SyntaxError):           # not a JPEG
             im = JpegImagePlugin.JpegImageFile(src)      # the limit is Image.open's
             im.info[FULL_SIZE] = im.size
@@ -75,6 +83,157 @@ def open_image(src: str | Path) -> Image.Image:
             im.draft(None, (im.width // _EIGHTH, im.height // _EIGHTH))
             return im
         raise
+
+
+def open_image(src) -> Image.Image:
+    """``open_header``, and ``TooMuchMemory`` for a picture that needs too much to decode."""
+    im = open_header(src)
+    if im.format != HeicImageFile.format:                # which was asked before its decode
+        try:
+            _refuse_above_limit(memory_needed(im), im.info.get(FULL_SIZE, im.size))
+        except TooMuchMemory:
+            im.close()
+            raise
+    return im
+
+
+# ---- pictures that need much memory -------------------------------------
+#
+# What a decode needs follows from the header, so it is known before anything is decoded.
+# A small damaged file can claim a very large picture.
+
+# Bytes for each pixel to decode a picture, turn it, hash it and make its thumbnail.
+# Measured at the peak on made-up pictures of 100 million pixels, macOS, Pillow 13; for HEIF
+# with the helper that decodes it.
+_BYTES_PER_PIXEL = {"JPEG2000": 19, "HEIF": 17, "WEBP": 16, "AVIF": 11, "GIF": 6}
+_BYTES_PER_PIXEL_ELSE = 8          # JPEG, PNG, TIFF
+_BYTES_PER_PIXEL_CGBI = 18         # a PNG made for the iPhone
+# above either, pictures are decoded one at a time
+_ALONE_PIXELS = 250_000_000
+_ALONE_BYTES = 2_000_000_000
+_alone = threading.RLock()
+
+NOT_SHOWN = "Not shown: needs about "
+MEMORY_NOTE = ("GLEAPP decodes a picture only when that needs at most half of the memory of the "
+               "computer. The need is estimated from the picture's header. The file's hashes "
+               "and metadata are in the case. On a computer with more memory, "
+               "Retry failed files fills in the picture.")
+
+
+class TooMuchMemory(OSError):
+    """A picture that was not decoded for the memory that would need. ``size`` is its own."""
+
+    def __init__(self, need: float, size: tuple[int, int]):
+        super().__init__(f"{NOT_SHOWN}{math.ceil(need / 1e9):,} GB of memory.")
+        self.size = size
+
+
+class _MemoryStatus(ctypes.Structure):
+    """MEMORYSTATUSEX of Windows."""
+    _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32)] + [
+        (name, ctypes.c_uint64) for name in (
+            "total", "free", "page_total", "page_free", "virtual_total", "virtual_free",
+            "extended_free")]
+
+
+@functools.lru_cache(maxsize=1)
+def computer_memory() -> int:
+    """The bytes of memory this computer has, or 0 when it does not say."""
+    if sys.platform == "win32":
+        status = _MemoryStatus(length=ctypes.sizeof(_MemoryStatus))
+        ok = ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
+        return status.total if ok else 0
+    try:
+        return max(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"), 0)
+    except (OSError, ValueError):
+        return 0
+
+
+def _refuse_above_limit(need: float, size: tuple[int, int]) -> None:
+    memory = computer_memory()
+    if memory and need > memory / 2:
+        raise TooMuchMemory(need, size)
+
+
+def _in_scans(fp) -> bool:
+    """Whether a JPEG is stored in several scans: progressive, or its colors one by one.
+    libjpeg then holds the whole of it in memory, also for a decode at an eighth."""
+    back = fp.tell()
+    try:
+        fp.seek(2)
+        colors = 0
+        while byte := fp.read(1):
+            if byte != b"\xff":
+                continue
+            while (marker := fp.read(1)) == b"\xff":
+                pass
+            code = marker[0] if marker else 0xD9
+            if code == 0xD9:                                    # the end
+                break
+            if code in (0x00, 0x01) or 0xD0 <= code <= 0xD8:    # these have no length
+                continue
+            length = int.from_bytes(fp.read(2), "big")
+            if code == 0xDA:                                    # the first scan
+                return fp.read(1)[:1] < bytes([colors])
+            start = fp.tell()
+            if 0xC0 <= code <= 0xCF and code not in (0xC4, 0xC8, 0xCC):
+                if code in (0xC2, 0xC6, 0xCA, 0xCE):
+                    return True
+                colors = (fp.read(6) or b"\0")[-1]
+            fp.seek(start + max(length - 2, 0))
+        return False
+    finally:
+        fp.seek(back)
+
+
+def memory_needed(im: Image.Image) -> float:
+    """About how many bytes decoding and processing an opened picture takes."""
+    need = im.width * im.height * _BYTES_PER_PIXEL.get(im.format, _BYTES_PER_PIXEL_ELSE)
+    layers = getattr(im, "layer", None)                         # of a JPEG
+    if layers and _in_scans(im.fp):
+        width, height = im.info.get(FULL_SIZE, im.size)
+        most = max(la[1] for la in layers) * max(la[2] for la in layers)
+        # two bytes for each sample of each color beside the picture itself, let go before
+        # it is turned and hashed
+        samples = width * height * sum(la[1] * la[2] for la in layers) / max(most, 1)
+        need = max(need, 2 * samples + 4 * im.width * im.height)
+    return need
+
+
+def _cost(src: str | Path) -> tuple[int, float, tuple[int, int]]:
+    """The pixels of a picture, what it takes to decode it, and its size."""
+    if is_heic(src):
+        with open(src, "rb") as fh:
+            size = heic_size(fh.read()) or (0, 0)
+        return size[0] * size[1], size[0] * size[1] * _BYTES_PER_PIXEL["HEIF"], size
+    with open_header(src) as im:
+        size = im.info.get(FULL_SIZE, im.size)
+        return size[0] * size[1], memory_needed(im), size
+
+
+def refusal(src: str | Path) -> str:
+    """Why a picture is not decoded here for the memory it needs, or ""."""
+    try:
+        _refuse_above_limit(*_cost(src)[1:])
+    except TooMuchMemory as exc:
+        return str(exc)
+    # pylint: disable-next=broad-exception-caught
+    except Exception:  # noqa: BLE001 - not a picture, so not for its memory
+        pass
+    return ""
+
+
+@contextlib.contextmanager
+def turn(src: str | Path):
+    """Around the decode and the use of a picture: a very large one waits for the one
+    before it, so that several workers do not hold one each."""
+    try:
+        pixels, need, _size = _cost(src)
+    # pylint: disable-next=broad-exception-caught
+    except Exception:  # noqa: BLE001 - the decode finds out what is wrong
+        pixels = need = 0
+    with _alone if pixels > _ALONE_PIXELS or need > _ALONE_BYTES else contextlib.nullcontext():
+        yield
 
 
 # ---- HEIC / HEIF -------------------------------------------------------
@@ -131,6 +290,66 @@ def is_heic(path: str | Path) -> bool:
             return _is_heic_head(fh.read(256))
     except OSError:
         return False
+
+
+def _boxes(data: bytes, start: int, end: int):
+    """The boxes between two places of an ISO file: the kind, and where its content is."""
+    while start + 8 <= end:
+        size, head = int.from_bytes(data[start:start + 4], "big"), 8
+        if size == 1:
+            size, head = int.from_bytes(data[start + 8:start + 16], "big"), 16
+        stop = end if size == 0 else start + size
+        if size and size < head or stop > end:
+            return
+        yield data[start + 4:start + 8], start + head, stop
+        start = stop
+
+
+def _heic_primary(data: bytes) -> list[tuple[bytes, bytes]]:
+    """The properties of the picture a HEIC shows: their kind and content. A file can hold
+    other pictures, each with its own (ISO/IEC 14496-12: ``pitm`` names the item shown,
+    ``ipma`` says which of the properties in ``ipco`` are whose)."""
+    boxes = {}
+    for kind, at, stop in _boxes(data, 0, len(data)):
+        if kind == b"meta":
+            boxes.update((k, data[i:j]) for k, i, j in _boxes(data, at + 4, stop))
+    inside = boxes.get(b"iprp", b"")
+    lists = {k: inside[i:j] for k, i, j in _boxes(inside, 0, len(inside))}
+    held = lists.get(b"ipco", b"")
+    properties = [(k, held[i:j]) for k, i, j in _boxes(held, 0, len(held))]
+    first = boxes.get(b"pitm", b"")
+    shown = int.from_bytes(first[4:8 if first[:1] != b"\0" else 6], "big")
+
+    whose = io.BytesIO(lists.get(b"ipma", b""))
+
+    def number(size: int) -> int:
+        got = whose.read(size)
+        if len(got) < size:
+            raise EOFError
+        return int.from_bytes(got, "big")
+    with contextlib.suppress(EOFError):
+        version, flags = number(1), number(3)
+        for _ in range(number(4)):
+            item = number(4 if version else 2)
+            # the top bit of each says whether a reader has to know the property
+            its = [number(2) & 0x7FFF if flags & 1 else number(1) & 0x7F
+                   for _ in range(number(1))]
+            if item == shown:
+                return [properties[n - 1] for n in its if 0 < n <= len(properties)]
+    return []
+
+
+def heic_size(data: bytes) -> tuple[int, int] | None:
+    """The width and height a HEIC states, as it is shown, without a decode."""
+    size, quarter = None, False
+    for kind, body in _heic_primary(data):
+        if kind == b"ispe" and len(body) >= 12:
+            size = int.from_bytes(body[4:8], "big"), int.from_bytes(body[8:12], "big")
+        elif kind == b"irot" and body:
+            quarter = bool(body[0] & 1)
+    if not size or not size[0] * size[1]:
+        return None
+    return size[::-1] if quarter else size
 
 
 def _striped(im: Image.Image) -> Image.Image:
@@ -198,6 +417,10 @@ class HeicImageFile(ImageFile.ImageFile):
             # Pillow asked with the first 16 bytes only, which leave out the other
             # brands; this is the answer that makes it try its next opener
             raise SyntaxError("not a HEIC, an AVIF under a general brand")
+        width, height = heic_size(data) or (0, 0)
+        if width * height > 2 * Image.MAX_IMAGE_PIXELS:         # Pillow asks after _open
+            raise Image.DecompressionBombError(f"({width * height} pixels)")
+        _refuse_above_limit(width * height * _BYTES_PER_PIXEL["HEIF"], (width, height))
         im, note = _decode_heic(data)
         self._mode, self._size = im.mode, im.size
         self.im = im.im
@@ -643,6 +866,8 @@ def describe_failure(path: str | Path, exc: Exception) -> str:
     if isinstance(exc, Image.DecompressionBombError):
         size = re.search(r"\((\d+) pixels\)", es)
         return "Too large to show" + (f": {int(size[1]):,} pixels." if size else ".")
+    if isinstance(exc, TooMuchMemory):
+        return es
     if isinstance(exc, HeicError):
         return scrub_local_paths(es, path)[:300]
     if isinstance(exc, OSError) and es.startswith("cannot find loader for this WMF"):
@@ -778,6 +1003,7 @@ def _decode_cgbi_png(src: str | Path) -> Image.Image:
             f"unsupported CgBI PNG (depth={depth}, color={color}, "
             f"interlace={interlace})")
     channels = 4 if color == 6 else 3
+    _refuse_above_limit(width * height * _BYTES_PER_PIXEL_CGBI, (width, height))
 
     stream = bytes(idat)
     rawpix = bytearray()
@@ -858,6 +1084,8 @@ def load_any(src: str | Path, name: str | None = None) -> Image.Image:
     if is_cgbi_png(src):
         try:
             return _decode_cgbi_png(src)
+        except TooMuchMemory:
+            raise
         except (ValueError, struct.error, zlib.error, OSError):
             pass                                # fall through to the normal path
     try:
@@ -924,13 +1152,15 @@ def _write_web_image(src: str | Path, dest: Path, max_side: int, fmt: str,
                      **save_kw) -> bool:
     """``load_any`` + downscale + save as ``fmt``; False on any decode failure."""
     try:
-        im = load_any(src, name)
-        if im.mode not in keep:
-            im = im.convert(fallback)
-        if max(im.size) > max_side:
-            im.thumbnail((max_side, max_side), Image.LANCZOS)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        im.save(dest, fmt, **save_kw)
+        with turn(src):
+            im = load_any(src, name)
+            if im.mode not in keep:
+                im = im.convert(fallback)
+            if max(im.size) > max_side:
+                im.thumbnail((max_side, max_side), Image.LANCZOS)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            im.save(dest, fmt, **save_kw)
+            del im
         return True
     except Exception:  # noqa: BLE001
         return False

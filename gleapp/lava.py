@@ -145,7 +145,7 @@ def _heif_to_jpeg(path: Path) -> tuple[bytes, str] | None:
     from PIL import Image, ImageOps
 
     try:
-        with Image.open(path) as im:
+        with imaging.turn(path), Image.open(path) as im:
             damage = im.info.get("heic") or ""
             im = ImageOps.exif_transpose(im)
             out = io.BytesIO()

@@ -132,7 +132,7 @@ def extract_best(path: str | Path) -> tuple[str, str, bytes] | None:
     Returns ``None`` when the bundle holds nothing displayable (e.g. it is a
     lens ML model or obfuscated asssets).
     """
-    from PIL import Image
+    from .imaging import TooMuchMemory, open_image
 
     raw = Path(path).read_bytes()
     if raw[:4] != LZC_MAGIC:
@@ -149,11 +149,13 @@ def extract_best(path: str | Path) -> tuple[str, str, bytes] | None:
                     best_vid = (len(data), ext, data)
             else:
                 try:
-                    im = Image.open(io.BytesIO(data))
+                    im = open_image(io.BytesIO(data))
                     im.load()
+                    area = im.width * im.height
+                except TooMuchMemory as exc:      # still the best one: its row says why
+                    area = exc.size[0] * exc.size[1]
                 except Exception:  # noqa: BLE001
                     continue
-                area = im.width * im.height
                 if area < 64 * 64:
                     continue
                 if best_img is None or area > best_img[0]:
