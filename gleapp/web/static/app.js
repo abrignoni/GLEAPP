@@ -1630,6 +1630,7 @@ async function showMeta(id) {
     <div class="body">
       <h2>${esc(nm || "file #" + f.id)}</h2>
       <div class="path">${esc(dispPath)}</div>
+      ${f.shown ? `<div class="path">${esc(f.shown)}<span class="dinfo" title="${esc(f.shown_note)}">ⓘ</span></div>` : ""}
       ${f.error ? `<div class="path" style="color:var(--danger)">⚠ ${esc(f.error)}</div>` : ""}
 
       <div>Category:

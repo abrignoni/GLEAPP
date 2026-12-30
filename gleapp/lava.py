@@ -150,7 +150,7 @@ def _heif_to_jpeg(path: Path) -> tuple[bytes, str] | None:
             im = ImageOps.exif_transpose(im)
             out = io.BytesIO()
             im.convert("RGB").save(out, format="JPEG", quality=90)
-    except (OSError, ValueError, SyntaxError):
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         return None
     return out.getvalue(), damage
 
