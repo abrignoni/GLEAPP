@@ -102,21 +102,25 @@ def open_image(src) -> Image.Image:
 # What a decode needs follows from the header, so it is known before anything is decoded.
 # A small damaged file can claim a very large picture.
 
-# Bytes for each pixel to decode a picture, turn it, hash it and make its thumbnail.
-# Measured at the peak on made-up pictures of 100 million pixels, macOS, Pillow 13; for HEIF
-# with the helper that decodes it.
+# Bytes for each pixel to process a picture: decode, turn, hash, thumbnail and screening.
+# From the peak footprint of the process on made-up pictures, macOS arm64, Pillow 13; for
+# HEIF with the helper that decodes it. With screening on, estimate and measured peak:
+# JPEG, PNG and TIFF of 400 million pixels 3.20 and 3.26 GB, a progressive 4:4:4 JPEG of the
+# same size 4.00 and 4.06 GB, JPEG 2000 of 100 million pixels 1.90 and 1.99 GB.
 _BYTES_PER_PIXEL = {"JPEG2000": 19, "HEIF": 17, "WEBP": 16, "AVIF": 11, "GIF": 6}
 _BYTES_PER_PIXEL_ELSE = 8          # JPEG, PNG, TIFF
 _BYTES_PER_PIXEL_CGBI = 18         # a PNG made for the iPhone
 # above either, pictures are decoded one at a time
 _ALONE_PIXELS = 250_000_000
 _ALONE_BYTES = 2_000_000_000
+# the part of the computer's memory that one picture may need
+_MOST = 0.75
 _alone = threading.RLock()
 
 NOT_SHOWN = "Not shown: needs about "
-MEMORY_NOTE = ("GLEAPP decodes a picture only when that needs at most half of the memory of the "
-               "computer. The need is estimated from the picture's header. The file's hashes "
-               "and metadata are in the case. On a computer with more memory, "
+MEMORY_NOTE = ("GLEAPP decodes a picture only when that needs at most three quarters of the "
+               "memory of the computer. The need is estimated from the picture's header. The "
+               "file's hashes and metadata are in the case. On a computer with more memory, "
                "Retry failed files fills in the picture.")
 
 
@@ -151,7 +155,7 @@ def computer_memory() -> int:
 
 def _refuse_above_limit(need: float, size: tuple[int, int]) -> None:
     memory = computer_memory()
-    if memory and need > memory / 2:
+    if memory and need > memory * _MOST:
         raise TooMuchMemory(need, size)
 
 
