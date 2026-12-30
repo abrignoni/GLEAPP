@@ -17,7 +17,7 @@ from pathlib import Path
 
 import heicreader
 import numpy as np
-from PIL import Image, ImageDraw, ImageFile, ImageOps
+from PIL import ExifTags, Image, ImageDraw, ImageFile, ImageOps
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 Image.MAX_IMAGE_PIXELS = 400_000_000
@@ -39,6 +39,9 @@ DAMAGED_VIDEO = "Damaged video: "
 # Key frames the decoder refused. It does not say whether they are damaged or not supported.
 NOT_DRAWN = "Key frames not drawn: "
 STRIPED = "The missing parts are striped."
+# A picture that was decoded and whose Exif was not. It has a thumbnail.
+DAMAGED_EXIF = "Damaged Exif: not read, so the picture may not be upright."
+EXIF_NOTE = "gleapp exif"          # the key in Image.info that carries it
 HEIC_EXTS = (".heic", ".heif", ".hif")
 
 _HEVC_BRANDS = {b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"hevm", b"hevs"}
@@ -755,6 +758,38 @@ def _decode_cgbi_png(src: str | Path) -> Image.Image:
     return Image.fromarray(px, "RGB")
 
 
+_TURNS = {2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180,
+          4: Image.Transpose.FLIP_TOP_BOTTOM, 5: Image.Transpose.TRANSPOSE,
+          6: Image.Transpose.ROTATE_270, 7: Image.Transpose.TRANSVERSE,
+          8: Image.Transpose.ROTATE_90}
+
+
+def _upright(im: Image.Image) -> Image.Image:
+    """A decoded picture turned as its Exif says. Damaged Exif must not cost the
+    picture: it is taken off, and ``info[EXIF_NOTE]`` says so."""
+    # asked on a picture without pixels: a JPEG has already tried its Exif while it was
+    # opened, and answers a second question with an empty one
+    probe = Image.new("1", (1, 1))
+    probe.info = im.info
+    way = None
+    try:
+        way = probe.getexif().get(ExifTags.Base.Orientation)
+    # pylint: disable-next=broad-exception-caught
+    except Exception:  # noqa: BLE001 - Pillow raises many kinds for damaged Exif
+        for key in ("exif", "Raw profile type exif"):
+            im.info.pop(key, None)
+        im.info[EXIF_NOTE] = DAMAGED_EXIF
+    try:
+        return ImageOps.exif_transpose(im)
+    # pylint: disable-next=broad-exception-caught
+    except Exception:  # noqa: BLE001
+        # Pillow also writes the Exif back without its orientation, and some that can be
+        # read cannot be written
+        if way not in _TURNS:
+            raise
+        return im.transpose(_TURNS[way])
+
+
 def load_any(src: str | Path, name: str | None = None) -> Image.Image:
     """Open an image with Pillow; fall back to the KTX GPU-texture decoder.
 
@@ -769,7 +804,7 @@ def load_any(src: str | Path, name: str | None = None) -> Image.Image:
     try:
         im = Image.open(src)
         im.load()
-        return ImageOps.exif_transpose(im)
+        return _upright(im)
     except Exception:
         ktx = _decode_ktx1(src, name)
         if ktx is not None:
