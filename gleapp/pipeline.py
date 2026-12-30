@@ -372,6 +372,7 @@ def _process_one_at(thumb_dir, row, local: str, *, force: bool, keyframes: int,
                             if v is not None})
                 raise
             heic = im.info.get("heic")       # None: not a HEIC; a text: only partly read
+            trouble = im.info.get(imaging.EXIF_NOTE)
             try:
                 upd.update(perceptual_hashes(im))
                 if heic and heic.endswith(imaging.STRIPED):

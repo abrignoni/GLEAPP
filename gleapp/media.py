@@ -8,7 +8,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image
 
 from . import imaging
 from .workers import worker_command
@@ -47,7 +47,7 @@ def make_image_thumb(src: str | Path, thumb_dir: Path, img: Image.Image | None =
     part = dest.with_name(dest.name + ".part")
     try:
         im = img if img is not None else imaging.load_any(src)
-        im = _flatten(ImageOps.exif_transpose(im))
+        im = _flatten(im)                  # load_any has already turned it
         im.thumbnail(THUMB_SIZE, Image.LANCZOS)
         im.save(part, "JPEG", quality=82)
         os.replace(part, dest)

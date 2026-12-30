@@ -114,7 +114,12 @@ def extract_image(path: str | Path, img: Image.Image | None = None) -> dict[str,
         close = True
     try:
         out["width"], out["height"] = img.size
-        _read_exif(img.getexif(), out)
+        try:
+            exif = img.getexif()
+        # pylint: disable-next=broad-exception-caught
+        except Exception:  # noqa: BLE001 - damaged Exif: the XMP may still have some of it
+            exif = None
+        _read_exif(exif, out)
     finally:
         if close:
             img.close()
