@@ -1,7 +1,10 @@
-"""A picture whose Exif is damaged keeps its thumbnail, its hashes and its XMP
-(gleapp/imaging.py, gleapp/metadata.py). Every picture is made here."""
+"""A picture whose Exif or color profile is damaged keeps its thumbnail, its hashes and
+its XMP (gleapp/imaging.py, gleapp/metadata.py). Every picture is made here."""
 
 from __future__ import annotations
+
+import io
+import zlib
 
 import pytest
 from PIL import Image
@@ -119,3 +122,25 @@ def test_a_sound_exif_leaves_no_note(tmp_path):
     im = imaging.load_any(tmp_path / "a.jpg")
     assert im.size == (48, 64) and imaging.EXIF_NOTE not in im.info
     assert extract_image(tmp_path / "a.jpg", im)["camera"] == "Test Cam"
+
+
+@pytest.mark.parametrize("body", [b"profile\0\x07no profile", b"profile\0", b""],
+                         ids=["unknown method", "cut short", "empty"])
+@pytest.mark.parametrize("at", [33, -12], ids=["before the pixels", "after them"])
+def test_a_damaged_color_profile_does_not_cost_the_picture(tmp_path, at, body):
+    buf = io.BytesIO()
+    _picture().save(buf, "PNG")
+    raw, chunk = buf.getvalue(), b"iCCP" + body
+    chunk = len(body).to_bytes(4, "big") + chunk + zlib.crc32(chunk).to_bytes(4, "big")
+    path = tmp_path / "a.png"
+    path.write_bytes(raw[:at] + chunk + raw[at:])
+    im = imaging.load_any(path)
+    assert im.tobytes() == _picture().tobytes() and imaging.EXIF_NOTE not in im.info
+
+
+def test_a_sound_color_profile_is_kept(tmp_path):
+    """Pillow writes it into a PNG made from the picture."""
+    _picture().save(tmp_path / "a.png", icc_profile=b"a wide color profile")
+    assert imaging.to_web_png(tmp_path / "a.png", tmp_path / "b.png")
+    with Image.open(tmp_path / "b.png") as im:
+        assert im.info["icc_profile"] == b"a wide color profile"
