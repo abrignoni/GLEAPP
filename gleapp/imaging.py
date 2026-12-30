@@ -17,10 +17,24 @@ from pathlib import Path
 
 import heicreader
 import numpy as np
-from PIL import ExifTags, Image, ImageDraw, ImageFile, ImageOps
+from PIL import ExifTags, Image, ImageDraw, ImageFile, ImageOps, PngImagePlugin
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 Image.MAX_IMAGE_PIXELS = 400_000_000
+
+_read_color_profile = PngImagePlugin.PngStream.chunk_iCCP
+
+
+def _color_profile(stream, pos: int, length: int) -> bytes:
+    """Pillow refuses a whole PNG for a damaged color profile: step over such a one."""
+    try:
+        return _read_color_profile(stream, pos, length)
+    except (SyntaxError, IndexError, ValueError):
+        stream.fp.seek(pos)
+        return ImageFile._safe_read(stream.fp, length)  # pylint: disable=protected-access
+
+
+PngImagePlugin.PngStream.chunk_iCCP = _color_profile
 
 
 # ---- HEIC / HEIF -------------------------------------------------------
