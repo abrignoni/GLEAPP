@@ -113,7 +113,7 @@ def extract_image(path: str | Path, img: Image.Image | None = None) -> dict[str,
         img = Image.open(path)
         close = True
     try:
-        out["width"], out["height"] = img.size
+        out["width"], out["height"] = img.info.get(imaging.FULL_SIZE, img.size)
         try:
             exif = img.getexif()
         # pylint: disable-next=broad-exception-caught

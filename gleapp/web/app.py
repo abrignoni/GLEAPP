@@ -417,6 +417,12 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
         d["flags"] = [dict(r) for r in case.db.flags_for(d["id"])]
         # a file joined from an app's ExoPlayer cache, described for the details pane
         d["cache_desc"] = exocache.describe(d)
+        # a very large JPEG is decoded reduced; its thumbnail says that it was decoded
+        if d["thumb"] and d["kind"] == "image":
+            shown = imaging.shown_size(d["width"], d["height"])
+            if shown:
+                d["shown"] = imaging.shown_text(shown, (d["width"], d["height"]))
+                d["shown_note"] = imaging.REDUCED_NOTE
         d["has_keyframes"] = bool(
             case.db.conn.execute(
                 "SELECT 1 FROM keyframes WHERE file_id=? LIMIT 1", (d["id"],)
@@ -1418,12 +1424,15 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
             if not cache.exists() and not imaging.to_web_png(p, cache):
                 abort(415, description="Apple CgBI PNG could not be decoded")
             return send_file(cache, mimetype="image/png", conditional=True)
-        if r["kind"] == "video" or p.suffix.lower() in imaging.WEB_IMAGE_EXTS:
+        large = (r["kind"] == "image" and r["thumb"]
+                 and imaging.shown_size(r["width"], r["height"]))
+        if r["kind"] == "video" or (p.suffix.lower() in imaging.WEB_IMAGE_EXTS and not large):
             mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
             return send_file(p, mimetype=mime, conditional=True)
         cache = case.root / "views" / imaging.preview_cache_name(file_id, p.suffix)
-        if not cache.exists() and not imaging.transcode_isolated(p, cache,
-                                                                 name=imaging.evidence_name(r)):
+        if not cache.exists() and not imaging.transcode_isolated(
+                p, cache, max_side=max(large) if large else 2200,
+                name=imaging.evidence_name(r)):
             abort(415, description=f"{p.suffix or 'this file'} can't be displayed "
                   "(proprietary Apple asset / unknown codec)")
         return send_file(cache, mimetype="image/jpeg", conditional=True)

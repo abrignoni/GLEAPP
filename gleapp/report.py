@@ -1105,9 +1105,10 @@ def _copy_suffix(d: dict, src: Path, local: Path | None) -> str:
         return suffix
     from PIL import Image
     try:
-        with Image.open(src) as im:
+        with imaging.open_image(src) as im:
             return _WEB_IMAGE_FORMATS.get(im.format or "", "")
-    except (OSError, ValueError):   # not an image Pillow reads; keep it as it is
+    # not an image Pillow reads, or too large a one; keep it as it is
+    except (OSError, ValueError, Image.DecompressionBombError):
         return ""
 
 
@@ -1150,12 +1151,15 @@ def _fullview_jpeg(case: Case, d: dict, max_px: int = 2000,
     Images: the original decoded and capped at max_px. Videos: the middle
     key frame. HEIC/HEIF work through the opener ``imaging`` registers.
     """
-    from PIL import Image
     for src in _fullview_candidates(case, d, local):
         try:
-            with Image.open(src) as im:
+            with imaging.open_image(src) as im:
                 im.load()
                 heic, damage = im.format == "HEIF", im.info.get("heic")
+                size = im.info.get(imaging.FULL_SIZE)
+                if size:
+                    im = imaging.upright(im)
+                    size = im.info[imaging.FULL_SIZE]
                 im = im.convert("RGB")
             if max(im.size) > max_px:
                 im.thumbnail((max_px, max_px))
@@ -1163,6 +1167,7 @@ def _fullview_jpeg(case: Case, d: dict, max_px: int = 2000,
             im.save(buf, "JPEG", quality=82)
             d["heic_converted"] = heic          # for the report's header
             d["heic_damage"] = damage           # for the card: the case may not know it
+            d["reduced"] = size and imaging.shown_text(im.size, size)
             return buf.getvalue()
         except Exception:  # noqa: BLE001 - try the next candidate
             continue
@@ -1201,7 +1206,9 @@ def _copy_full_size(case: Case, d: dict, media_dir: Path, *, want_video: bool,
                 original = ""
         if is_video and want_video and original:
             return original, ""
-        if not is_video and original and suffix.lower() in _WEB_IMAGE_EXTS:
+        large = (not is_video and d.get("thumb")
+                 and imaging.shown_size(d.get("width"), d.get("height")))
+        if not is_video and original and suffix.lower() in _WEB_IMAGE_EXTS and not large:
             return original, ""
         if not want_image:
             return "", original
@@ -1296,6 +1303,10 @@ def _card_html(case: Case, d: dict, keys: list[str], thumb_root: Path,
     if (damage := d.get("heic_damage")) and damage != note:
         parts.append(f"<div class='f'><span class='k'>Full size picture</span>"
                      f"<span class='v'>{html.escape(damage)}</span></div>")
+    if d.get("reduced"):
+        parts.append(f"<div class='f'><span class='k'>Picture</span><span class='v'>"
+                     f"{html.escape(d['reduced'])}<span class='dinfo' "
+                     f"title='{html.escape(imaging.REDUCED_NOTE, quote=True)}'>ⓘ</span></span></div>")
     if full:
         parts.append(f"<div class='f'><span class='k'>Full size</span><span class='v'>"
                      f"<a href='{html.escape(full, quote=True)}' target='_blank' "

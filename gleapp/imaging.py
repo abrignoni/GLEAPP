@@ -7,6 +7,7 @@ opens images gets the same behaviour.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import platform
 import re
@@ -17,9 +18,11 @@ from pathlib import Path
 
 import heicreader
 import numpy as np
-from PIL import ExifTags, Image, ImageDraw, ImageFile, ImageOps, PngImagePlugin
+from PIL import (ExifTags, Image, ImageDraw, ImageFile, ImageOps, JpegImagePlugin,
+                 PngImagePlugin)
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
+# Pillow warns above this and refuses a picture above twice as many
 Image.MAX_IMAGE_PIXELS = 400_000_000
 
 _read_color_profile = PngImagePlugin.PngStream.chunk_iCCP
@@ -35,6 +38,42 @@ def _color_profile(stream, pos: int, length: int) -> bytes:
 
 
 PngImagePlugin.PngStream.chunk_iCCP = _color_profile
+
+
+# ---- pictures above the limit ------------------------------------------
+#
+# A JPEG can be decoded at an eighth of its width and height without the whole ever being
+# in memory. Measured on a made-up baseline JPEG of 3.2 billion pixels: 0.23 GB in place
+# of 12.8 GB. Other formats have no such way and stay refused.
+_EIGHTH = 8
+REDUCED_NOTE = ("This JPEG is too large to decode whole. The picture, its perceptual hashes and "
+                "its faces come from a decode at an eighth of its width and height. The file "
+                "itself and its MD5, SHA1 and SHA256 are not affected.")
+FULL_SIZE = ("gleapp", "size")     # the key in Image.info that holds a reduced JPEG's own size
+
+
+def shown_size(width: int | None, height: int | None) -> tuple[int, int] | None:
+    """The size a JPEG of ``width`` x ``height`` is shown at, or None when it is decoded whole."""
+    if not width or not height or width * height <= 2 * Image.MAX_IMAGE_PIXELS:
+        return None
+    return -(-width // _EIGHTH), -(-height // _EIGHTH)
+
+
+def shown_text(shown: tuple[int, int], full: tuple[int, int]) -> str:
+    return f"Shown at {shown[0]:,} x {shown[1]:,} of {full[0]:,} x {full[1]:,} pixels"
+
+
+def open_image(src: str | Path) -> Image.Image:
+    """``Image.open``, and a JPEG above the limit set to be decoded at the reduced size."""
+    try:
+        return Image.open(src)
+    except Image.DecompressionBombError:
+        with contextlib.suppress(SyntaxError):           # not a JPEG
+            im = JpegImagePlugin.JpegImageFile(src)      # the limit is Image.open's
+            im.info[FULL_SIZE] = im.size
+            im.draft(None, shown_size(*im.size))
+            return im
+        raise
 
 
 # ---- HEIC / HEIF -------------------------------------------------------
@@ -600,6 +639,9 @@ def describe_failure(path: str | Path, exc: Exception) -> str:
     if isinstance(exc, NoHevcDecoder):
         return NOT_DECODED
     es = str(exc)
+    if isinstance(exc, Image.DecompressionBombError):
+        size = re.search(r"\((\d+) pixels\)", es)
+        return "Too large to show" + (f": {int(size[1]):,} pixels." if size else ".")
     if isinstance(exc, HeicError):
         return scrub_local_paths(es, path)[:300]
     if isinstance(exc, OSError) and es.startswith("cannot find loader for this WMF"):
@@ -778,7 +820,7 @@ _TURNS = {2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180,
           8: Image.Transpose.ROTATE_90}
 
 
-def _upright(im: Image.Image) -> Image.Image:
+def upright(im: Image.Image) -> Image.Image:
     """A decoded picture turned as its Exif says. Damaged Exif must not cost the
     picture: it is taken off, and ``info[EXIF_NOTE]`` says so."""
     # asked on a picture without pixels: a JPEG has already tried its Exif while it was
@@ -793,6 +835,8 @@ def _upright(im: Image.Image) -> Image.Image:
         for key in ("exif", "Raw profile type exif"):
             im.info.pop(key, None)
         im.info[EXIF_NOTE] = DAMAGED_EXIF
+    if way in (5, 6, 7, 8) and FULL_SIZE in im.info:
+        im.info[FULL_SIZE] = im.info[FULL_SIZE][::-1]
     try:
         return ImageOps.exif_transpose(im)
     # pylint: disable-next=broad-exception-caught
@@ -816,9 +860,9 @@ def load_any(src: str | Path, name: str | None = None) -> Image.Image:
         except (ValueError, struct.error, zlib.error, OSError):
             pass                                # fall through to the normal path
     try:
-        im = Image.open(src)
+        im = open_image(src)
         im.load()
-        return _upright(im)
+        return upright(im)
     except Exception:
         ktx = _decode_ktx1(src, name)
         if ktx is not None:
