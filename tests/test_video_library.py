@@ -78,3 +78,26 @@ def test_a_crash_is_no_answer_unless_opencv_said_something_first(monkeypatch, co
             library._ask_opencv("x")
     else:
         assert library._ask_opencv("x") is there
+
+
+def test_windows_refuses_a_file_it_cannot_ask(monkeypatch):
+    monkeypatch.setattr(library.sys, "platform", "win32")
+    monkeypatch.setattr(library, "_ask_opencv", lambda name: name == "h264")
+    assert library.wrong_in() == []
+    with pytest.raises(SystemExit, match="other.dll was not asked"):
+        library.main("hevc", "other.dll")
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_a_library_that_is_ours_already_is_asked_again(monkeypatch, tmp_path, code):
+    place = tmp_path / "library"
+    place.write_bytes(OURS)
+    asked = []
+
+    def run(command, **_):
+        asked.append(command[-1])
+        return subprocess.CompletedProcess(command, code if asked[-1] == "hevc" else 0, f"{place}\n")
+    monkeypatch.setattr(install.subprocess, "run", run)
+    monkeypatch.setattr(install, "kind", lambda: "x")
+    monkeypatch.setattr(install, "pins", lambda: {"x": ("", "", "", hashlib.sha256(OURS).hexdigest())})
+    assert install.main() == code and asked == ["where", "hevc"]

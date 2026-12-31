@@ -5,7 +5,8 @@
     python library.py compare BEFORE AFTER   the two lists differ by HEVC only
     python library.py hevc                   exit 0 when it has no HEVC decoder or encoder but
                                              still gives the packets of an HEVC file
-    python library.py hevc FILE              the same of the library FILE, without the packets
+    python library.py hevc FILE              the same of the library FILE, without the packets;
+                                             not on Windows
 
 The library is asked, not searched for text. On macOS and Linux it is FFmpeg's libavcodec, which
 lists its codecs. On Windows it is one DLL that lets only OpenCV in, so OpenCV is told to open a
@@ -83,8 +84,11 @@ def _ask_opencv(name: str) -> bool:
 
 def codecs(path: Path | None = None, names: list[str] | None = None) -> dict[str, list[str]]:
     """The names of the decoders and, but on Windows, the encoders of the installed library or
-    the one at ``path``. ``names``: on Windows ask only for these."""
+    the one at ``path``, which Windows refuses. ``names``: on Windows ask only for these."""
     if sys.platform == "win32":
+        if path:
+            raise SystemExit(f"{path} was not asked: on Windows only the library of the installed "
+                             "OpenCV can be. check_download.py compares its SHA-256.")
         names = names or NAMES
         with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
             there = dict(zip(names, pool.map(_ask_opencv, names)))
