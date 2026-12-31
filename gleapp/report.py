@@ -1335,7 +1335,7 @@ def _card_html(case: Case, d: dict, keys: list[str], thumb_root: Path,
     elif "error" not in keys and note.startswith(
             (imaging.NOT_DECODED, imaging.PARTLY_READ, imaging.DAMAGED_PICTURE,
              imaging.DAMAGED_VIDEO, imaging.NOT_DRAWN, imaging.DAMAGED_EXIF, imaging.NOT_SHOWN,
-             imaging.NOT_CHECKED)):
+             imaging.NOT_CHECKED, imaging.NO_END_MARK)):
         why = (f"<span class='dinfo' title='{html.escape(imaging.MEMORY_NOTE, quote=True)}'>"
                "ⓘ</span>" if note.startswith(imaging.NOT_SHOWN) else "")
         parts.append(f"<div class='f'><span class='k'>Picture</span>"

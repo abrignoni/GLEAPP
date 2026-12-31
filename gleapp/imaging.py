@@ -255,7 +255,8 @@ PARTLY_READ = "Damaged photo: "
 DAMAGED_PICTURE = "Damaged picture: "
 CUT_NOTE = ("gleapp", "cut")       # the key in Image.info; the texts of a PNG have a str
 NOT_CHECKED = "Not checked whether the whole picture is there: "
-NO_END_MARK = f"{NOT_CHECKED}its end mark is missing."
+NO_END_MARK = ("This JPEG has no end mark. No missing part was found, but a small part or fine "
+               "detail may be missing.")
 # The same for a video that is cut short. It can have pictures, and none when a text follows.
 DAMAGED_VIDEO = "Damaged video: "
 # Key frames the decoder refused. It does not say whether they are damaged or not supported.
@@ -1060,8 +1061,8 @@ def _decode_cgbi_png(src: str | Path) -> Image.Image:
 # ---- a JPEG or PNG that is cut short or damaged --------------------------
 #
 # Pillow draws what is there and says nothing. Its decoder does know whether it finished,
-# so only a picture that it did not finish is looked at again. A missing end mark alone
-# is no damage: programs leave it out of whole pictures.
+# so only a picture that it did not finish is looked at again, and a JPEG whose file does
+# not end in the end mark.
 
 class _Outcome:
     """How the decoder ended: finished, stopped at an error, or neither."""
@@ -1129,7 +1130,8 @@ _WHOLE_TWICE = 25_000_000
 def _two_endings(data: bytes) -> tuple[bool, float]:
     """Whether a JPEG decodes to the same picture whichever of two endings is put behind
     it, and about how much of it is the same. A whole picture is, because its decoder
-    never gets to them."""
+    never gets to them. So can be one that lacks its last few bytes, or, compared at an
+    eighth, one that lacks fine detail."""
     drawn = []
     for end in (b"\xff\xd9", _OTHER_END):
         im = JpegImagePlugin.JpegImageFile(io.BytesIO(data + end))
@@ -1147,17 +1149,21 @@ def _two_endings(data: bytes) -> tuple[bool, float]:
     return False, (box[1] + min(line, height - box[1]) * first[0] / width) / height
 
 
-def _all_scans(data: bytes) -> bool:
-    """Whether the scans of a JPEG hold every value of every color to its last bit. One
-    cut exactly between two scans has nothing else to show it."""
+def _scans_and_end(data: bytes) -> tuple[bool, bool]:
+    """Whether the scans of a JPEG hold every value of every color to its last bit, and
+    whether its end mark follows them. One cut exactly between two scans has nothing else
+    to show it, and other data can stand behind the end mark."""
     left: dict[int, dict[int, int]] = {}     # color: value: bits that are still to come
-    at = 2
-    while found := re.compile(rb"\xff+([^\x00\x01\xd0-\xd9\xff])", re.S).search(data, at):
+    at, ended = 2, False
+    while found := re.compile(rb"\xff([^\x00\x01\xd0-\xd8\xff])", re.S).search(data, at):
         code, at = found[1][0], found.end()
+        if code == 0xD9:
+            ended = bool(left)
+            break
         length = int.from_bytes(data[at:at + 2], "big")
         body = data[at + 2:at + length]
         if len(body) < length - 2:
-            return False
+            return False, False
         if 0xC0 <= code <= 0xCF and code not in (0xC4, 0xC8, 0xCC):
             left = {body[6 + 3 * n]: dict.fromkeys(range(64), 99) for n in range(body[5])}
         elif code == 0xDA:
@@ -1165,20 +1171,21 @@ def _all_scans(data: bytes) -> bool:
             for n in range(body[0]):
                 left[body[1 + 2 * n]].update(dict.fromkeys(range(first, last + 1), bits & 15))
         at += length
-    return bool(left) and not any(bits for color in left.values() for bits in color.values())
+    every = bool(left) and not any(bits for color in left.values() for bits in color.values())
+    return every, ended
 
 
 def _jpeg_cut(src: str | Path, one_scan: bool) -> str:
-    """The note of a JPEG without its end mark, or "" when the whole picture is there. A
-    large one in several scans is compared at an eighth, which does not show whether fine
-    detail is missing, so its note says that this was not checked."""
+    """The note of a JPEG without its end mark, or "" when it has one. Where nothing is
+    found missing the note says that: a small loss cannot be ruled out."""
     data = Path(src).read_bytes()
     kept = data.rstrip(b"\0")
     zeros = len(data) - len(kept) >= _NO_DATA
-    if (kept if zeros else data).endswith(b"\xff\xd9"):
-        return ""
     why = _ZEROS if zeros else _CUT
     try:                                     # the file is in memory: errors are the decoder's
+        every, ended = _scans_and_end(data)
+        if ended:
+            return ""
         whole, share = _two_endings(data)
         if whole and zeros:
             # An even area can be stored as zeros. Then all of them are needed; those a
@@ -1187,9 +1194,8 @@ def _jpeg_cut(src: str | Path, one_scan: bool) -> str:
                 whole, share = _two_endings(kept)
         elif zeros:
             share = _two_endings(kept)[1]
-        if whole and _all_scans(data):
-            size = JpegImagePlugin.JpegImageFile(io.BytesIO(data)).size
-            return "" if one_scan or size[0] * size[1] <= _WHOLE_TWICE else NO_END_MARK
+        if whole and every:
+            return NO_END_MARK
     except (OSError, SyntaxError, ValueError, IndexError, KeyError):
         return _damage_text(why)
     return _damage_text(why, share if one_scan and not whole else None)
@@ -1249,10 +1255,10 @@ def _png_cut(src: str | Path) -> str:
     return "" if got >= need else _damage_text(why, None if interlaced else got / need)
 
 
-def _ends_in_zeros(src: str | Path) -> bool:
+def _ends_in_its_mark(src: str | Path) -> bool:
     with open(src, "rb") as fh:
-        fh.seek(-min(_NO_DATA, fh.seek(0, 2)), 2)
-        return not any(fh.read())
+        fh.seek(-2, 2)
+        return fh.read() == b"\xff\xd9"
 
 
 def _cut_note(src: str | Path, im: Image.Image, outcome: _Outcome | None) -> str:
@@ -1261,9 +1267,9 @@ def _cut_note(src: str | Path, im: Image.Image, outcome: _Outcome | None) -> str
         return ""
     try:
         # Pillow sets _ended when it had to add the end mark. A decoder can also draw the
-        # rest of a JPEG out of zeros and finish.
+        # rest of a JPEG out of what stands behind it, zeros say, and finish.
         if outcome.finished and not hasattr(im, "_ended") and (
-                im.format == "PNG" or not _ends_in_zeros(src)):
+                im.format == "PNG" or _ends_in_its_mark(src)):
             return ""
         note = ""
         if im.format == "PNG":

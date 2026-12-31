@@ -56,10 +56,23 @@ def test_a_whole_picture_has_no_note(tmp_path, name):
     data = _picture(**KINDS[name])
     end = 12 if name.endswith(".png") else 2
     assert data[-end:] in (b"\xff\xd9", b"\0\0\0\0IEND\xaeB`\x82")
-    for what, whole in {"as saved": data, "no end mark": data[:-end],
+    for what, whole in {"as saved": data, "zeros behind it": data + bytes(5000),
                         "more behind it": data + bytes(500) + b"more",
-                        "zeros for an end mark": data[:-end] + bytes(5000)}.items():
+                        "more and zeros behind it": data + b"more" + bytes(5000)}.items():
         assert _note(tmp_path, name, whole) is None, what
+    for what, whole in {"no end mark": data[:-end],
+                        "zeros for an end mark": data[:-end] + bytes(5000),
+                        "a few zeros for it": data[:-end] + bytes(9)}.items():
+        assert _note(tmp_path, name, whole) == (
+            None if name.endswith(".png") else imaging.NO_END_MARK), what
+
+
+def test_a_jpeg_that_lacks_its_last_bytes_has_a_note(tmp_path):
+    """Too few for the comparison to always show it."""
+    data = _picture(format="JPEG")
+    for less in range(3, 40):
+        note = _note(tmp_path, "a.jpg", data[:-less])
+        assert note == imaging.NO_END_MARK or note.startswith(CUT), less
 
 
 def test_a_jpeg_cut_exactly_between_two_scans_has_a_note(tmp_path):
@@ -93,9 +106,9 @@ def test_an_even_area_stored_as_zeros_is_no_damage(tmp_path):
     assert whole.endswith(bytes(64))
     path = tmp_path / "a.jpg"
     path.write_bytes(whole)
-    assert imaging.CUT_NOTE not in imaging.load_any(path).info
+    assert imaging.load_any(path).info[imaging.CUT_NOTE] == imaging.NO_END_MARK
     path.write_bytes(whole[:-200])
-    assert imaging.CUT_NOTE in imaging.load_any(path).info
+    assert imaging.load_any(path).info[imaging.CUT_NOTE].startswith(imaging.DAMAGED_PICTURE)
 
 
 def test_a_picture_whose_end_is_empty_says_that(tmp_path):
@@ -133,7 +146,7 @@ def test_the_text_of_a_png_is_not_taken_for_a_note(tmp_path):
     assert _note(tmp_path, "a.png", _picture(format="PNG", pnginfo=info)) is None
 
 
-@pytest.mark.parametrize("failing", ["_ends_in_zeros", "_jpeg_cut"])
+@pytest.mark.parametrize("failing", ["_ends_in_its_mark", "_jpeg_cut"])
 def test_a_file_that_can_no_longer_be_read_is_not_called_damaged(
         tmp_path, monkeypatch, failing):
     def gone(*_args):
@@ -172,22 +185,23 @@ def test_a_large_picture_is_compared_at_an_eighth(tmp_path, monkeypatch):
     monkeypatch.setattr(imaging, "_WHOLE_TWICE", 1000)
     data = _picture(format="JPEG")
     assert _note(tmp_path, "a.jpg", data[:len(data) // 2]).startswith(CUT)
-    assert _note(tmp_path, "a.jpg", data[:-2]) is None
+    assert _note(tmp_path, "a.jpg", data[:-2]) == imaging.NO_END_MARK
 
 
-def test_a_large_progressive_jpeg_without_its_end_mark_is_not_checked(tmp_path, monkeypatch):
-    """An eighth of its size does not show whether the last scan is complete."""
+def test_a_jpeg_without_an_end_mark_says_so_and_is_no_failed_file(tmp_path, monkeypatch):
+    """A large progressive one: an eighth of its size does not show that detail is missing."""
     monkeypatch.setattr(imaging, "_WHOLE_TWICE", 1000)
     ev = tmp_path / "ev"
     ev.mkdir()
     data = _picture(format="JPEG", progressive=True)
     (ev / "a.jpg").write_bytes(data[:-200])              # inside the last scan
-    assert _note(tmp_path, "whole.jpg", data) is None
     case = open_case(tmp_path / "case", create=True, examiner="t")
     ingest_sources(case, [Source(name="ev", path=str(ev), include_other=True)])
     process(case, workers=1)
     [row] = case.db.iter_files()
     assert row["error"] == imaging.NO_END_MARK and row["thumb"]
+    page = report.export_html(case, tmp_path / "r.html", full_images=False, maps=False)
+    assert imaging.NO_END_MARK in page.read_text(encoding="utf-8")
     case.close()
 
     from gleapp.web import app as appmod
