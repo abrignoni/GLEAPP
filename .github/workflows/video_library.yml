@@ -51,10 +51,10 @@ jobs:
         include:
           - {name: windows-x64, os: windows-latest}
           - {name: linux-x64, os: ubuntu-24.04}
-          - {name: macos-arm64, os: macos-latest, opencv: headless_h3b8e439_12, ffmpeg: lgpl_ha6b1e4b_7,
-             mamba: osx-arm64/micromamba-2.10.0-0.tar.bz2, mamba_sha256: acef4eaab19ec2174ad5a449e5aad981ca326270db819502ff096a92fc31caa6}
-          - {name: macos-x64, os: macos-15-intel, opencv: headless_hc6ff45e_12, ffmpeg: lgpl_h2734629_7,
-             mamba: osx-64/micromamba-2.10.0-0.tar.bz2, mamba_sha256: 17b20c4271d65c030a5c86788f5ca86eb575187209f626edabdb8c6a875c6838}
+          - {name: macos-arm64, os: macos-latest, conda: osx-arm64,
+             mamba_sha256: acef4eaab19ec2174ad5a449e5aad981ca326270db819502ff096a92fc31caa6}
+          - {name: macos-x64, os: macos-15-intel, conda: osx-64,
+             mamba_sha256: 17b20c4271d65c030a5c86788f5ca86eb575187209f626edabdb8c6a875c6838}
     name: check (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -75,10 +75,10 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           source packaging/video_library/options.sh
-          fetch "https://conda.anaconda.org/conda-forge/${{ matrix.mamba }}" ${{ matrix.mamba_sha256 }} mamba.tar.bz2
+          fetch "https://conda.anaconda.org/conda-forge/${{ matrix.conda }}/micromamba-2.10.0-0.tar.bz2" \
+            ${{ matrix.mamba_sha256 }} mamba.tar.bz2
           tar -xjf mamba.tar.bz2 bin/micromamba
-          ./bin/micromamba create -y -q -p ./build-env -c conda-forge --no-rc python=3.12 py-opencv \
-            "libopencv=5.0.0=${{ matrix.opencv }}" "ffmpeg=9.0.2=${{ matrix.ffmpeg }}" pillow
+          ./bin/micromamba create -y -q -p ./build-env --no-rc -f packaging/macos/${{ matrix.conda }}.txt
           echo "$PWD/build-env/bin" >> "$GITHUB_PATH"
       - name: GLEAPP and what its tests need
         run: |
