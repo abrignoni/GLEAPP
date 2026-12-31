@@ -349,6 +349,7 @@ or Snap. Small corner badges still sit over the image corners; the full-size
 viewer shows the complete image with nothing over it.</p>
 <table>
   <tr><td><span class="tag" style="background:#d9822b">VIC</span></td><td>matched a <strong>Project&nbsp;VIC hash set</strong> (hover for the set name and category)</td></tr>
+  <tr><td><span class="tag" style="background:#d9822b">VIC INSIDE</span></td><td>the word <strong>INSIDE</strong> on a VIC, HASH, NSRL or STASH badge: the hit is of the file inside a property list, not of the listed file (&sect;11)</td></tr>
   <tr><td><span class="tag" style="background:#2563eb">HASH</span></td><td>matched an imported hash set that is not Project&nbsp;VIC, known-good or your stash (kind <em>known</em> or <em>other</em>)</td></tr>
   <tr><td><span class="tag" style="background:#2f6e4f">NSRL</span></td><td>matched a <em>known-good</em> set (the badge shows the set name's first word, uppercased, cut to 6 characters); auto-categorized <strong>Non-pertinent</strong> if still uncategorized</td></tr>
   <tr><td><span class="tag" style="background:#7c4dff">STASH</span></td><td>matched your <strong>local hash stash</strong>: a file you categorized 1&ndash;3 in another case. Adopts that category if still uncategorized</td></tr>
@@ -677,7 +678,7 @@ Processing history.</p>
 <h3>Known hashes</h3>
 <table>
   <tr><th>Control</th><th>What it does</th></tr>
-  <tr><td><strong>Show</strong></td><td><em>all files</em> (default), <em>any imported hash set</em>, or <em>only</em> one named set (e.g. one CyberTip). Filters to the files that set flagged.</td></tr>
+  <tr><td><strong>Show</strong></td><td><em>all files</em> (default), <em>any imported hash set</em>, or <em>only</em> one named set (e.g. one CyberTip). Filters to the files that set flagged, on their own hashes or on those of a file inside a property list; <em>hits of a file inside a property list</em> lists only the second kind.</td></tr>
   <tr><td><strong>Any known-hash hit</strong></td><td>Matched <em>any</em> hash set at all, including the global store (NSRL) and the local hash stash.</td></tr>
   <tr><td><strong>Hide known-NSRL</strong></td><td>Hides every file that matched a <em>known-good</em> set (NSRL etc.), so OS and app files stop cluttering the review. The count beside it is how many are hidden.</td></tr>
   <tr><td><strong>Match against my hash stash</strong> / <strong>Match against Project&nbsp;VIC sets</strong></td><td>Both on by default. Untick one for a case that has nothing to do with it. Its existing flags clear at once (a flag from another source stays), and <em>Re-check</em> brings them back after you tick it again. A Project&nbsp;VIC set imported before this option existed is not labeled VIC until it is imported again.</td></tr>
@@ -841,6 +842,34 @@ of your hash stash, and never looks them up. A set imported into a case before G
 left them out can still hold them: <strong>Re-check</strong> takes the flag off an
 empty file that set flagged, and a category the file took from that match stays until
 you change it.</p>
+<p id="insidehash">A <strong>property list with a video or picture inside it</strong> is checked twice:
+on its own hashes, and on the MD5, SHA-1 and SHA-256 of the file inside.</p>
+<ul>
+  <li>Each hit says which of the two it is of. The tile's badge gets the word
+  <strong>INSIDE</strong> (for example <em>VIC INSIDE</em>) for the file inside, and the
+  details pane, the CSV and JSON reports, LAVA, and the <em>Hash matches</em> and <em>Known
+  hash</em> fields of the HTML report say <em>the file inside the property list</em> or
+  <em>the property list itself</em>. A set that holds both is shown for both.
+  <strong>Show &rarr; Only: hits of a file inside a property list</strong> lists them.</li>
+  <li>A hit of the file inside does what any hit does. An uncategorized entry takes the
+  category a <em>known</em> set gives, the most severe one if several do. A known-good hit
+  moves an uncategorized entry to Non-pertinent, unless a <em>known</em> set matched as
+  well. <strong>Hide known-NSRL</strong> hides it when only known-good sets matched.</li>
+  <li>The entry's own MD5, SHA1 and SHA256 stay those of the property list. An MD5 list made
+  from the case and your hash stash get the list's MD5, not that of the file inside.</li>
+  <li>The app that writes these lists often keeps less of a video than the length the list
+  states. A part has another MD5, SHA-1 and SHA-256 than the whole video, so a list of those
+  hashes that has only the whole one does not match it. No hit does not mean that
+  the video is unknown.</li>
+  <li>When a list holds more than one file, only one is checked: the one the <em>Property
+  list</em> line describes.</li>
+  <li>A case processed with an earlier version does not have these hashes. With the evidence
+  attached, click <strong>Retry failed files</strong> (<em>Errors</em> section), or run
+  <code>gleapp process</code>: the earlier version marked nearly all of these lists as
+  errors. It drew a false picture of a few, and only <code>gleapp process --force</code>
+  redoes those. <strong>Re-check</strong> does not open the evidence, so it cannot add the
+  hashes.</li>
+</ul>
 <p>Set <strong>kinds</strong>:</p>
 <table>
   <tr><td><strong>known</strong></td><td>notable / bad. A hit shows the blue HASH badge (purple STASH for your <a href="#stash">local hash stash</a>) and, if the file is uncategorized and the set asserts a category, adopts it.</td></tr>
@@ -1229,17 +1258,17 @@ gleapp stash --clear</code></pre>
   played. The entry stays the file in the evidence: its name, path, size, MD5, SHA1 and
   SHA256 are the list's. The <em>Property list</em> line in the details pane, the
   report, the CSV/JSON export (<code>inside_info</code>) and LAVA says so and gives the
-  size and SHA-256 of the inner file, the length the list states under
+  size, MD5, SHA1 and SHA-256 of the inner file, the length the list states under
   <code>TOTAL_VIDEO_LENGTH</code> and, when the list holds more than one, how many (the
   largest video is the one shown). The media inside is often only the first part of the
   video, so there may be few key frames. Many lists hold a sound track and no picture
   track, and the error text says so. It also says when there is only a piece without its
   header or a header without picture data, when the list could not be read, and when it
-  holds nothing GLEAPP reads. MD5, SHA1 and SHA256 hash lists are matched on the list's
-  hashes, not on the inner file's; a perceptual hash is that of the picture or video
-  inside. In a case made with an earlier version, run processing again to read them;
-  <code>gleapp process --force</code> also redoes the few that the earlier version drew
-  a false picture of.</li>
+  holds nothing GLEAPP reads. MD5, SHA1 and SHA256 lists are matched on the list's hashes
+  and on the inner file's: see <a href="#insidehash">section&nbsp;11</a>. The perceptual
+  hash is that of the picture or video inside. In a case made with an earlier version, use
+  <strong>Retry failed files</strong> to read them; <code>gleapp process --force</code> also
+  redoes the few that the earlier version drew a false picture of.</li>
   <li><strong>Archives found inside a source</strong>: see the next section.</li>
   <li><strong>ExoPlayer media caches</strong>: the pieces an Android app's video cache
   splits a video into are joined back into one file; see below.</li>

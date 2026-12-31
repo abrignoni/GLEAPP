@@ -529,7 +529,8 @@ def rematch_hashes(case: Case, *, progress=None) -> int:
     and the examiner's hash stash, say - not just the first, so being in both is
     kept. It takes the lowest (most severe) category any notable source
     asserts, and a known-good hit (the NSRL) moves it to Non-pertinent only when
-    no notable source flags it too.
+    no notable source flags it too. All of this holds for a hit of the file inside a
+    property list as well: the entry is what shows that file, so it takes the category.
 
     Skips the examiner's hash stash for this run when the case's own
     ``use_stash`` meta flag is turned off (a non-CSAM case, say), and every
@@ -755,6 +756,25 @@ def _inner_videos(case: Case, by_local: dict) -> tuple[dict, list]:
             pass                       # _process_one_at says what went wrong
         other.append(p)
     return inside, other
+
+
+def _add_inner_hashes(case: Case) -> None:
+    """The MD5 and SHA1 of the file inside a property list, for rows read before they
+    were kept. Only that is written: a row whose list cannot be read now, or no longer
+    holds the file its SHA-256 records, stays as it is."""
+    recs = None
+    for r in case.db.iter_files("inside_info IS NOT NULL"):
+        if not plistmedia.hashes_missing(r):
+            continue
+        recs = archive.source_records(case) if recs is None else recs
+        try:
+            with archive.local_copy(case.root, recs.get(r["source"]), r) as local:
+                info = plistmedia.read(local).info
+        except (OSError, archive.ArchiveUnavailable):
+            continue
+        if info and plistmedia.same_file(r["inside_info"], info):
+            case.db.update_file(r["id"], inside_info=info)
+    case.db.commit()
 
 
 def _process_videos(case: Case, vids, *, force, keyframes, screen, workers, write):
@@ -1006,6 +1026,7 @@ def process(
     # per-file loop above used - the caller resets to that stage's own scale,
     # so the bar sweeps 0->100% again for each stage in turn rather than
     # sitting still (or pegged at the previous stage's 100%) while it runs.
+    run_stage("inner_hashes", "Reading property lists…", lambda: _add_inner_hashes(case))
     stats.hashset_hits = run_stage(
         "hashset_match", "Matching known-hash lists…",
         lambda: rematch_hashes(case, progress=progress)) or 0

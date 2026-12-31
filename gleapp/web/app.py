@@ -1591,6 +1591,8 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
                 where.append("hashset_hit IN (SELECT name FROM hashsets)")
             elif _hn == "*good":                 # any NSRL / known-good reference hit
                 where.append("hashset_kind = 'known-good'")
+            elif _hn == "*inside":               # a hit of the file inside a property list
+                where.append("hashset_sources LIKE '%\"of\": \"inside\"%'")
             elif _hn in ("*vic", "*stash", "*both"):
                 # which kinds of source flagged the file (files.hashset_mask), so
                 # a file that hit both a Project VIC set and the stash is in each
@@ -1645,7 +1647,9 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
                         f"COALESCE(NULLIF(orig_path, ''), {_rp})",
                         "alt_paths",            # the other storage views a file sat under
                         "cache_info",           # an app cache's key, often the URL it came from
-                        "json_extract(inside_info, '$.sha256')",    # the hash of what a property list holds
+                        "json_extract(inside_info, '$.sha256')",    # the hashes of what a property list holds
+                        "json_extract(inside_info, '$.md5')",
+                        "json_extract(inside_info, '$.sha1')",
                         "camera", "notes", "mime", "source", "created_dt",
                         "reviewed_by", "hashset_hit", "error",
                         "md5", "sha1", "sha256", "phash")
