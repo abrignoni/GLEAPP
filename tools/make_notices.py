@@ -115,6 +115,18 @@ CARRIED_BINARIES = {
     },
 }
 
+# FFmpeg's libavcodec inside OpenCV is a build of our own in the downloads, see
+# packaging/video_library/. OpenCV's package and conda-forge's do not know of it.
+FFMPEG_NOTE = """\
+OpenCV reads videos with FFmpeg (https://ffmpeg.org). The library of its codecs in this
+build, libavcodec, or opencv_videoio_ffmpeg*.dll on Windows, was built by the GLEAPP project
+from FFmpeg 9.0.2, without the HEVC decoder and encoders and with one small change to the
+IMM5 decoder. The source, the change, the build scripts and the settings are at
+https://github.com/abrignoni/gleapp-video-library/releases/tag/ffmpeg-9.0.2-1.
+FFmpeg belongs to its authors. This library calls itself "LGPL version 2.1 or later" on
+Windows and Linux and "LGPL version 3 or later" on macOS. The texts follow."""
+FFMPEG_TEXTS = [f"packaging/licenses/ffmpeg-COPYING.{x}.txt" for x in ("LGPLv2.1", "LGPLv3", "GPLv3")]
+
 _HEADER = """\
 THIRD-PARTY NOTICES
 ===================
@@ -295,10 +307,11 @@ def gaps(entries: list[dict]) -> list[str]:
 
 
 def build_notices(only: set[str] | None = None, root: Path | None = None,
-                  files: list[str] | None = None) -> tuple[str, list[str]]:
+                  files: list[str] | None = None, our_ffmpeg: bool = False) -> tuple[str, list[str]]:
     """The whole notices text, and the list of distributions nothing is known about.
 
-    ``files`` are the places the bundled files come from, to find their conda packages."""
+    ``files`` are the places the bundled files come from, to find their conda packages.
+    ``our_ffmpeg``: packaging/video_library/install.py has put our library into OpenCV."""
     root = root or Path(__file__).resolve().parent.parent
     entries = installed_entries(only)
     known = {_norm(e["name"]) for e in entries}
@@ -314,6 +327,12 @@ def build_notices(only: set[str] | None = None, root: Path | None = None,
         if text is None:
             continue
         parts.append(f"{_RULE}\n{label}\n{_RULE}\n\n{text}\n")
+
+    if our_ffmpeg:
+        texts = "\n".join(f"--- {Path(rel).name} ---\n{(root / rel).read_text(encoding='utf-8')}"
+                          for rel in FFMPEG_TEXTS)
+        parts.append(f"{_RULE}\nFFmpeg (the video library of OpenCV)\n{_RULE}\n\n"
+                     f"{FFMPEG_NOTE}\n\n{texts}\n")
 
     for e in entries:
         head = f"{e['name']} {e['version']}"

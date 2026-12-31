@@ -146,6 +146,8 @@ if _gpl:
 # the texts, and it is handed the distributions this build actually bundles, so the
 # file cannot credit something absent or miss something present.
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "packaging" / "video_library"))
+import install                                               # noqa: E402
 import make_notices                                          # noqa: E402
 
 
@@ -171,7 +173,7 @@ def _bundled_distributions():
 
 
 _notices_text, _unknown = make_notices.build_notices(
-    only=_bundled_distributions(), root=ROOT,
+    only=_bundled_distributions(), root=ROOT, our_ffmpeg=install.is_ours(),
     files=[src for _dest, src, _kind in a.binaries + a.datas if src])
 if _unknown:
     raise SystemExit(

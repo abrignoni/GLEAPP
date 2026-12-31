@@ -63,7 +63,10 @@ dependencies = [
 # (.claude/rules/gleapp-cross-platform.md).
 dev = ["pytest>=8.0", "pytest-xdist>=3.6", "piexif>=1.1", "pillow-heif>=1.2.1"]
 desktop = ["pywebview>=5.0"]
-build = ["pywebview>=5.0", "pyinstaller==6.22.2", "dmgbuild==1.6.7; sys_platform == 'darwin'"]
+# The builds replace the video library inside OpenCV, which fits this version only
+# (packaging/video_library/files.txt). macOS takes OpenCV from packaging/macos/.
+build = ["pywebview>=5.0", "pyinstaller==6.22.2", "dmgbuild==1.6.7; sys_platform == 'darwin'",
+         "opencv-python-headless==5.1.0.95; sys_platform != 'darwin'"]
 
 [project.scripts]
 gleapp = "gleapp.cli:main"

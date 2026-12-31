@@ -5,6 +5,7 @@
     python library.py compare BEFORE AFTER   the two lists differ by HEVC only
     python library.py hevc                   exit 0 when it has no HEVC decoder or encoder but
                                              still gives the packets of an HEVC file
+    python library.py hevc FILE              the same of the library FILE, without the packets
 
 The library is asked, not searched for text. On macOS and Linux it is FFmpeg's libavcodec, which
 lists its codecs. On Windows it is one DLL that lets only OpenCV in, so OpenCV is told to open a
@@ -72,18 +73,26 @@ def _ask_opencv(name: str) -> bool:
                        capture_output=True, text=True, errors="replace", timeout=120, check=False,
                        env={**os.environ, "OPENCV_LOG_LEVEL": "ERROR",
                             "OPENCV_FFMPEG_CAPTURE_OPTIONS": f"video_codec;{name}"})
-    return "Could not find decoder" not in r.stderr
+    if "Could not find decoder" in r.stderr:
+        return False
+    # with some decoders OpenCV crashes after it has said that this one does not open the video
+    if r.stdout.strip() in ("True", "False") or "Could not open codec" in r.stderr:
+        return True
+    raise SystemExit(f"OpenCV gave no answer about {name}: {r.returncode} {r.stderr[-300:]}")
 
 
-def codecs() -> dict[str, list[str]]:
-    """The names of the decoders and, but on Windows, the encoders."""
+def codecs(path: Path | None = None, names: list[str] | None = None) -> dict[str, list[str]]:
+    """The names of the decoders and, but on Windows, the encoders of the installed library or
+    the one at ``path``. ``names``: on Windows ask only for these."""
     if sys.platform == "win32":
+        names = names or NAMES
         with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
-            there = dict(zip(NAMES, pool.map(_ask_opencv, NAMES)))
-        if not there["h264"] or _ask_opencv("no_such_decoder"):
+            there = dict(zip(names, pool.map(_ask_opencv, names)))
+        if not _ask_opencv("h264") or _ask_opencv("no_such_decoder"):
             raise SystemExit("OpenCV does not answer which decoders there are")
-        return {"decoders": [n for n in NAMES if there[n]]}
-    lib, out, state = _load(where()), {"decoders": [], "encoders": []}, ctypes.c_void_p()
+        return {"decoders": [n for n in names if there[n]]}
+    lib, state = _load(path or where()), ctypes.c_void_p()
+    out: dict[str, list[str]] = {"decoders": [], "encoders": []}
     hevc_id = _hevc_id(lib)
     while codec := lib.av_codec_iterate(ctypes.byref(state)):
         name = codec.contents.name.decode()
@@ -109,17 +118,24 @@ def compare(before: dict, after: dict) -> list[str]:
     return wrong
 
 
-def hevc() -> list[str]:
-    """What is wrong with the installed library, for a download that has no HEVC decoder."""
-    import cv2
-    wrong = [f"{kind}: {n}" for kind, names in codecs().items() for n in names if "hevc" in n]
+def wrong_in(path: Path | None = None) -> list[str]:
+    """HEVC decoders and encoders of the installed library or the one at ``path``."""
+    there = codecs(path, [n for n in NAMES if "hevc" in n])
+    wrong = [f"{kind}: {n}" for kind, names in there.items() for n in names if "hevc" in n]
     if sys.platform != "win32":
-        lib = _load(where())
+        lib = _load(path or where())
         for name in ("avcodec_find_decoder", "avcodec_find_encoder"):
             if getattr(lib, name)(_hevc_id(lib)):
                 wrong.append(f"{name} finds one for HEVC")
         if not lib.av_bsf_get_by_name(b"hevc_mp4toannexb"):
             wrong.append("hevc_mp4toannexb is missing")
+    return wrong
+
+
+def hevc() -> list[str]:
+    """What is wrong with the installed library, for a download that has no HEVC decoder."""
+    import cv2
+    wrong = wrong_in()
     video = str(FIXTURES / "keys-hevc.mp4")
     if cv2.VideoCapture(video, cv2.CAP_FFMPEG).read()[0]:
         wrong.append("OpenCV decodes an HEVC video")
@@ -141,8 +157,8 @@ def main(what: str, *files: str) -> int:
     if what == "compare":
         wrong = compare(*(json.loads(Path(f).read_text(encoding="utf-8")) for f in files))
     elif what == "hevc":
-        print(where())
-        wrong = hevc()
+        print(files[0] if files else where())
+        wrong = wrong_in(Path(files[0])) if files else hevc()
     else:
         raise SystemExit(__doc__)
     for line in wrong:

@@ -494,12 +494,11 @@ def _packet(cap, imm5: bool) -> bytes:
 
 
 def _is_key(cap, imm5: bool) -> bool:
-    """Whether the packet is a key frame. For IMM5 the packet itself is asked: every packet
-    of such a file can be marked as one."""
-    if not cap.get(cv2.CAP_PROP_LRF_HAS_KEY_FRAME):
-        return False
-    return not imm5 or any(16 <= x[0] >> 1 & 63 <= 23
-                           for x in _hevc_units(_split(_packet(cap, True))))
+    """Whether the packet is a key frame. For IMM5 the packet itself is asked: the file can
+    mark every packet as one, or none."""
+    if not imm5:
+        return bool(cap.get(cv2.CAP_PROP_LRF_HAS_KEY_FRAME))
+    return any(16 <= x[0] >> 1 & 63 <= 23 for x in _hevc_units(_split(_packet(cap, True))))
 
 
 def _packets(file: str | _Hiding, wanted: set[int], imm5: bool = False) -> dict[int, bytes]:

@@ -2267,7 +2267,7 @@ This product includes software developed by SecureAuth Corporation
 | **Python** | the runtime | Python Software Foundation | PSF |
 | **Pillow** | image decode/encode, thumbnails, EXIF read | Jeffrey A. Clark & contributors, a fork of PIL by Fredrik Lundh | HPND (PIL license) |
 | **heicreader** | HEIC / HEIF decoding, through the decoder of the computer | Alexis Brignoni | MIT; its own notices list the code its helper program is built from |
-| **OpenCV** (`opencv-python-headless`) | video decode & key-frame sampling, color-space ops, DNN inference | OpenCV team; PyPI wheels by Olli-Pekka Heinisuo | Apache-2.0. The wheels bundle FFmpeg: LGPL-2.1 on Windows, GPL on macOS, so the macOS build takes OpenCV from conda-forge with FFmpeg pinned to its LGPL build (see the README) |
+| **OpenCV** (`opencv-python-headless`) | video decode & key-frame sampling, color-space ops, DNN inference | OpenCV team; PyPI wheels by Olli-Pekka Heinisuo | Apache-2.0. The wheels bundle FFmpeg: LGPL-2.1 on Windows, GPL on macOS, so the macOS build takes OpenCV from conda-forge with FFmpeg pinned to its LGPL build (see the README). The downloads carry GLEAPP's own build of FFmpeg's codec library, without an HEVC decoder ([source and settings](https://github.com/abrignoni/gleapp-video-library)) |
 | **NumPy** | array math behind hashing and screening | NumPy developers | BSD-3 |
 | **ImageHash** | aHash / pHash / dHash perceptual hashes: the basis of *find similar*, visual-duplicate stacking and near-duplicate clustering | Johannes Buchner | BSD-2 |
 | **texture2ddecoder** | GPU-texture decode (ASTC / PVRTC / ETC / BCn, KTX) | Rudolf Kolbe (K0lb3) | MIT |

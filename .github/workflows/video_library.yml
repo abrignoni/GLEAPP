@@ -89,7 +89,8 @@ jobs:
       - name: The library to replace
         run: |
           python packaging/video_library/library.py list before.json
-          if python packaging/video_library/library.py hevc; then echo "it was not told apart"; exit 1; fi
+          python packaging/video_library/library.py hevc | tee said.txt || true
+          grep "^WRONG: decoders: hevc" said.txt
           if [ "$RUNNER_OS" != macOS ]; then       # there, conda writes its folder into the file
             cmp "$(python packaging/video_library/library.py where)" out/old/*
           fi
