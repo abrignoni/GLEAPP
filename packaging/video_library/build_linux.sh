@@ -22,7 +22,9 @@ cp "$HERE/imm5.patch" "$O/source/"
 
 docker run --rm --user root -v "$O:/out" -e "WITHOUT_HEVC=$WITHOUT_HEVC" "$IMAGE" bash -c '
   set -euo pipefail
+  # the image changed both after it had made FFmpeg: with this PATH gcc is its version 14
   unset LDFLAGS
+  export PATH=/opt/Qt5.15.19/bin:/opt/clang/bin:/opt/rh/gcc-toolset-14/root/usr/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
   mkdir /work; cd /work
   tar -xf /out/source/ffmpeg-*.tar.gz --strip-components 1
   patch -p1 < /out/source/imm5.patch
@@ -52,5 +54,10 @@ docker run --rm --user root -v "$O:/out" -e "WITHOUT_HEVC=$WITHOUT_HEVC" "$IMAGE
   grep -q "^avcodec_open2" names-old
   comm -23 names-old names-new > names-gone
   [ ! -s names-gone ] || { echo "names only the library of the package has:"; cat names-gone; exit 1; }
+  # the same compiler, or the library can be slower
+  gcc_of() { readelf -p .comment "$1" | grep -o "GCC: .*"; }
+  gcc_of "${old[0]}" > gcc-old
+  gcc_of "$new" > gcc-new
+  diff gcc-old gcc-new
   chmod -R a+rwX /out
 ' > "$O/build.log" 2>&1 || { tail -80 "$O/build.log"; exit 1; }
