@@ -89,20 +89,22 @@ jobs:
       # pango needs one with it, and PyInstaller collapses two dylibs of the same
       # name into one. v2026.5.0 shipped a macOS app that could not import cv2 for
       # that reason. Taking both from conda-forge leaves one shared harfbuzz.
-      # OpenCV 4.x cannot load the bundled content model, hence version >=5.
-      # libabseil is pinned because conda-forge's osx-64 libopencv 5.0.0 (build _11)
-      # links libabseil 20260526, while a later libprotobuf build lets the solver pick
-      # 20260817, and cv2 then fails to load on Intel. Drop the pin once libopencv
-      # is rebuilt against the newer abseil.
+      # OpenCV 4.x cannot load the bundled content model, hence version 5.
+      # Every package comes by its address and SHA-256, from the lists that
+      # packaging/macos/lock.py writes, so a build changes only when those do. micromamba,
+      # which installs them, is conda-forge's own package, checked the same way.
       - name: macOS, OpenCV and Pillow from conda-forge
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          curl -sL "https://micro.mamba.pm/api/micromamba/osx-$(uname -m | sed s/x86_64/64/)/latest" \
-            | tar -xj bin/micromamba
-          ./bin/micromamba create -y -p ./build-env -c conda-forge --no-rc \
-            python=3.12 "py-opencv[version='>=5',build='headless*']" "ffmpeg=*=lgpl*" pillow \
-            "libabseil=20260526"
+          case "$(uname -m)" in
+            arm64) KIND=osx-arm64; SHA256=acef4eaab19ec2174ad5a449e5aad981ca326270db819502ff096a92fc31caa6 ;;
+            *)     KIND=osx-64; SHA256=17b20c4271d65c030a5c86788f5ca86eb575187209f626edabdb8c6a875c6838 ;;
+          esac
+          curl -fsSL -o mamba.tar.bz2 "https://conda.anaconda.org/conda-forge/$KIND/micromamba-2.10.0-0.tar.bz2"
+          echo "$SHA256  mamba.tar.bz2" | shasum -a 256 -c
+          tar -xjf mamba.tar.bz2 bin/micromamba
+          ./bin/micromamba create -y -p ./build-env --no-rc -f "packaging/macos/$KIND.txt"
           echo "$PWD/build-env/bin" >> "$GITHUB_PATH"
 
       - name: Install build dependencies
