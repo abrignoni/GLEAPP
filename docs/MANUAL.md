@@ -1353,6 +1353,7 @@ Beyond ordinary JPEG/PNG/GIF/WebP/BMP/TIFF and video, GLEAPP decodes:
 - **HEVC** needs a decoder on the computer, for videos as for HEIC photos (the same one, see
   above). Without one an HEVC video has no picture and no faces, and its Error column says
   *Not decoded*. The command line and the gallery count these videos after a run.
+  The same goes for an IMM5 recording, a format of some video recorders, that holds HEVC.
 - **EMF** (Windows Enhanced Metafile): drawn to a picture for the thumbnail
   and the viewer. Drawing one needs Windows; on macOS and Linux an EMF is listed
   with the error *EMF metafile - can only be rendered on Windows*.

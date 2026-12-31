@@ -11,8 +11,10 @@ import io
 import math
 import sqlite3
 import struct
+import sys
 from pathlib import Path
 
+import cv2
 import heicreader
 import numpy as np
 import pillow_heif
@@ -513,3 +515,93 @@ def test_an_embedded_video_without_pictures_is_an_error(tmp_path, monkeypatch, e
         assert not error or got["fields"]["error"] == error
     finally:
         case.close()
+
+
+# opening any IMM5 file ends the program with the FFmpeg inside PyPI's macOS package of OpenCV,
+# which no download uses
+IMM5 = pytest.mark.skipif(
+    sys.platform == "darwin" and (Path(cv2.__file__).parent / ".dylibs").exists(),
+    reason="OpenCV's macOS package from PyPI stops at an IMM5 file")
+
+
+def _imm5(codec: str, path: Path) -> Path:
+    """The packets of ``keys-<codec>.mp4`` as an IMM5 recording in an AVI, each with the 24
+    bytes in front that libavcodec/imm5.c reads: the kind at 1, the size at 4. Every packet
+    is marked as a key frame."""
+    # pylint: disable=no-member
+    cap, packets = cv2.VideoCapture(str(FIXTURES / f"keys-{codec}.mp4"), cv2.CAP_FFMPEG,
+                                    [cv2.CAP_PROP_FORMAT, -1]), []
+    while cap.grab():
+        one = cap.retrieve()[1].tobytes()
+        packets.append(struct.pack("<BBHIB15x", 0, 10 if codec == "hevc" else 2, 0,
+                                   len(one), 1) + one)
+    cap.release()
+
+    def chunk(name: bytes, body: bytes) -> bytes:
+        return name + struct.pack("<I", len(body)) + body + b"\0" * (len(body) % 2)
+
+    most, count = max(map(len, packets)), len(packets)
+    avih = struct.pack("<14I", 100000, 0, 0, 0x10, count, 0, 1, most, 128, 96, 0, 0, 0, 0)
+    strh = b"vidsIMM5" + struct.pack("<IHHIIIIIIII4H", 0, 0, 0, 0, 1, 10, 0, count, most,
+                                     0xFFFFFFFF, 0, 0, 0, 128, 96)
+    strf = struct.pack("<IiiHH4sIiiII", 40, 128, 96, 1, 24, b"IMM5", 128 * 96 * 3, 0, 0, 0, 0)
+    movi, index = b"", b""
+    for one in packets:
+        index += b"00dc" + struct.pack("<III", 0x10, 4 + len(movi), len(one))
+        movi += chunk(b"00dc", one)
+    track = chunk(b"LIST", b"strl" + chunk(b"strh", strh) + chunk(b"strf", strf))
+    path.write_bytes(chunk(b"RIFF", b"AVI " + chunk(b"LIST", b"hdrl" + chunk(b"avih", avih) + track)
+                           + chunk(b"LIST", b"movi" + movi) + chunk(b"idx1", index)))
+    return path
+
+
+@IMM5
+def test_an_imm5_recording_with_hevc_is_drawn_by_the_computers_decoder(tmp_path, monkeypatch):
+    clip = _imm5("hevc", tmp_path / "a.avi")
+    got = media.extract_video(clip, tmp_path / "t", count=8)
+    assert got["error"] == ""
+    assert [(round(t), _second(im)) for t, _n, im in got["frames"]] == [(i, i) for i in range(8)]
+    # key frames read in a second pass lose the 24 bytes too
+    monkeypatch.setattr(keyframes, "KEEP", 1)
+    assert [_second(im) for _t, im in keyframes.pictures(clip, 8)["frames"]] == list(range(8))
+    monkeypatch.setattr(heicreader, "_helper", _None())
+    got = media.extract_video(clip, tmp_path / "t", count=8)
+    assert got["frames"] == [] and got["error"] == imaging.NOT_DECODED
+
+
+@IMM5
+def test_an_imm5_recording_with_h264_stays_with_opencv(tmp_path):
+    clip = _imm5("h264", tmp_path / "a.avi")
+    assert keyframes.pictures(clip, 8) is None
+    got = media.extract_video(clip, tmp_path / "t", count=8)
+    assert got["frames"] and got["error"] == ""
+
+
+def test_an_imm5_packet_is_read_as_ffmpeg_reads_it():
+    def packet(kind, size, body, eight=1, ten=0):
+        return struct.pack("<BBHIBBB13x", 0, kind, 0, size, eight, 0, ten) + body
+
+    read = keyframes._imm5                       # pylint: disable=protected-access
+    assert read(packet(10, 4, b"abcd")) == (10, b"abcd")
+    assert read(packet(2, 4, b"abcd")) == (2, b"abcd")
+    # what follows the stated size goes along, and is left off when settings are asked for
+    assert read(packet(10, 4, b"abcdef")) == (10, b"abcdef")
+    assert read(packet(10, 4, b"abcdef", ten=3)) == (10, b"abcd")
+    # without the 24 bytes: too short, another byte 8, a size that does not fit
+    for other in (packet(10, 0, b""), packet(10, 4, b"abcd", eight=2), packet(10, 5, b"abcd"), b""):
+        assert read(other) == (0, b"")
+
+
+@IMM5
+def test_imm5_packets_without_the_header_are_passed_over(tmp_path):
+    """The same recording with the first packet and one key frame made to look like that."""
+    clip = _imm5("hevc", tmp_path / "a.avi")
+    b, at, starts = bytearray(clip.read_bytes()), 0, []
+    while (at := b.find(b"00dc", at)) >= 0 and len(starts) < 80:
+        starts.append(at + 8)
+        at += 4
+    for i in (0, 30):
+        b[starts[i] + 8] = 2                     # byte 8 of the header
+    clip.write_bytes(b)
+    got = media.extract_video(clip, tmp_path / "t", count=8)
+    assert [_second(im) for _t, _n, im in got["frames"]] == [1, 2, 4, 5, 6, 7]

@@ -474,7 +474,35 @@ def nearest(keys: list[float], want: list[float]) -> list[int]:
     return out
 
 
-def _packets(file: str | _Hiding, wanted: set[int]) -> dict[int, bytes]:
+def _imm5(p: bytes) -> tuple[int, bytes]:
+    """A packet of IMM5, a recorder's format that holds H.264 or HEVC: 10 for HEVC, and the
+    packet without the 24 bytes in front. (0, b"") for one without them, which FFmpeg takes
+    for H.264. Read as libavcodec/imm5.c does."""
+    size = int.from_bytes(p[4:8], "little")
+    if len(p) <= 24 or p[8] > 1 or size + 24 > len(p):
+        return 0, b""
+    return p[1], p[24:24 + size] if 1 <= p[10] <= 12 else p[24:]
+
+
+def _packet(cap, imm5: bool) -> bytes:
+    """The packet ``cap`` is at. For IMM5 its HEVC, b"" when it holds none."""
+    p = cap.retrieve()[1].tobytes()
+    if not imm5:
+        return p
+    kind, p = _imm5(p)
+    return p if kind == 10 else b""
+
+
+def _is_key(cap, imm5: bool) -> bool:
+    """Whether the packet is a key frame. For IMM5 the packet itself is asked: every packet
+    of such a file can be marked as one."""
+    if not cap.get(cv2.CAP_PROP_LRF_HAS_KEY_FRAME):
+        return False
+    return not imm5 or any(16 <= x[0] >> 1 & 63 <= 23
+                           for x in _hevc_units(_split(_packet(cap, True))))
+
+
+def _packets(file: str | _Hiding, wanted: set[int], imm5: bool = False) -> dict[int, bytes]:
     """The key frames with these numbers, from another pass over the file."""
     out, n = {}, 0
     if isinstance(file, _Hiding):
@@ -482,9 +510,9 @@ def _packets(file: str | _Hiding, wanted: set[int]) -> dict[int, bytes]:
     cap = cv2.VideoCapture(file, cv2.CAP_FFMPEG, _RAW)
     try:
         while len(out) < len(wanted) and cap.grab():
-            if cap.get(cv2.CAP_PROP_LRF_HAS_KEY_FRAME):
+            if _is_key(cap, imm5):
                 if n in wanted:
-                    out[n] = cap.retrieve()[1].tobytes()
+                    out[n] = _packet(cap, imm5)
                 n += 1
     finally:
         cap.release()
@@ -522,9 +550,10 @@ def _pictures(path: str, file: str | _Hiding, count: int) -> dict | None:
         if not cap.isOpened():
             return None
         code = struct.pack("<I", int(cap.get(cv2.CAP_PROP_FOURCC)) & 0xFFFFFFFF)
-        if code not in HEVC and code not in H264:
+        imm5 = code.upper() == b"IMM5"
+        if code not in HEVC and code not in H264 and not imm5:
             return None
-        hevc = code in HEVC
+        hevc, kind = code in HEVC or imm5, 0
         fps, total = cap.get(cv2.CAP_PROP_FPS) or 0, int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         w, h = (int(cap.get(p)) or None for p in (cv2.CAP_PROP_FRAME_WIDTH,
                                                   cv2.CAP_PROP_FRAME_HEIGHT))
@@ -534,15 +563,21 @@ def _pictures(path: str, file: str | _Hiding, count: int) -> dict | None:
         times, places, packets, n, end, held = [], [], {}, 0, 0.0, 0
         while cap.grab():
             n += 1
+            if imm5 and not kind:                # the first packet that says it decides
+                kind = _imm5(cap.retrieve()[1].tobytes())[0]
+                if kind not in (0, 10):
+                    return None
             end = max(end, cap.get(cv2.CAP_PROP_POS_MSEC) / 1000)
-            if cap.get(cv2.CAP_PROP_LRF_HAS_KEY_FRAME):
+            if _is_key(cap, imm5):
                 if held < KEEP:
-                    packets[len(times)] = cap.retrieve()[1].tobytes()
+                    packets[len(times)] = _packet(cap, imm5)
                     held += len(packets[len(times)])
                 times.append(cap.get(cv2.CAP_PROP_POS_MSEC) / 1000)
                 places.append(n - 1)
     finally:
         cap.release()
+    if imm5 and not kind:
+        return None
     if n > 1 and end <= 0 < fps:
         # a plain H.264 or HEVC stream, as a recorder can export it, holds no times
         times, end = [x / fps for x in places], (n - 1) / fps
@@ -574,7 +609,7 @@ def _pictures(path: str, file: str | _Hiding, count: int) -> dict | None:
                         settings[_setting(x)] = x
     out["asked"] = len(chosen)
     if missing := set(chosen) - set(packets):
-        packets.update(_packets(file, missing))
+        packets.update(_packets(file, missing, imm5))
     own = _own_settings(path, joined, {i: packets[i] for i in chosen}) if joined else {}
     for i in chosen:
         try:
