@@ -1271,6 +1271,15 @@ gleapp stash --clear</code></pre>
   hash is that of the picture or video inside. In a case made with an earlier version, use
   <strong>Retry failed files</strong> to read them; <code>gleapp process --force</code> also
   redoes the few that the earlier version drew a false picture of.</li>
+  <li><strong>Property lists whose names have no extension</strong>: an iPhone keeps cached
+  pictures and videos in these too. GLEAPP lists one when it finds a picture or video that
+  it reads inside, and treats it as above: the MD5, SHA1, SHA256, name, path and size are
+  the list's, and those of the file inside are in the <em>Property list</em> line. With
+  several inside, the largest video is shown, or the largest picture when there is no
+  video. A list with sound only, with a piece of a video that cannot be drawn, damaged,
+  or larger than 256&nbsp;MB is not listed, and neither is one with an extension GLEAPP
+  does not know, such as <code>.plist</code>. In a case made with an earlier version, add
+  the evidence again to get them.</li>
   <li><strong>Archives found inside a source</strong>: see the next section.</li>
   <li><strong>ExoPlayer media caches</strong>: the pieces an Android app's video cache
   splits a video into are joined back into one file; see below.</li>

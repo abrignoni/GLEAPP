@@ -184,7 +184,16 @@ def read(path: str | Path) -> Found:
     if os.path.getsize(path) > MAX_LIST_BYTES:
         return Found(None, "", None, None, TOO_LARGE)
     try:
-        root = plistlib.loads(Path(path).read_bytes())
+        data = Path(path).read_bytes()
+    except MemoryError:
+        return Found(None, "", None, None, DAMAGED)
+    return look_in(data)
+
+
+def look_in(plist: bytes) -> Found:
+    """``read`` for a list that is in memory. The caller has checked its size."""
+    try:
+        root = plistlib.loads(plist)
         values, whole = _values(root)
     except _PLIST_ERRORS:
         return Found(None, "", None, None, DAMAGED)

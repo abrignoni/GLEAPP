@@ -1380,6 +1380,14 @@ Beyond ordinary JPEG/PNG/GIF/WebP/BMP/TIFF and video, GLEAPP decodes:
   perceptual hash is that of the picture or video inside. In a case made with an earlier
   version, use **Retry failed files** to read them; `gleapp process --force` also redoes
   the few that the earlier version drew a false picture of.
+- **Property lists whose names have no extension**: an iPhone keeps cached pictures and
+  videos in these too. GLEAPP lists one when it finds a picture or video that it reads
+  inside, and treats it as above: the MD5, SHA1, SHA256, name, path and size are the
+  list's, and those of the file inside are in the *Property list* line. With several
+  inside, the largest video is shown, or the largest picture when there is no video. A
+  list with sound only, with a piece of a video that cannot be drawn, damaged, or larger
+  than 256 MB is not listed, and neither is one with an extension GLEAPP does not know,
+  such as `.plist`. In a case made with an earlier version, add the evidence again to get them.
 - **Archives found inside a source**: see the next section.
 - **ExoPlayer media caches**: the pieces an Android app's video cache splits a
   video into are joined back into one file; see below.

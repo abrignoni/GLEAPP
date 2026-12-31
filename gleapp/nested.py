@@ -35,7 +35,7 @@ from typing import Callable, Iterator
 
 from . import archive, docmedia, thumbcache
 from .ingest import (ARCHIVE_EXTS, _kind_from_magic, classify, is_appledouble, is_document,
-                     is_exoplayer_cache_name, is_search_index_name)
+                     is_exoplayer_cache_name, is_search_index_name, kind_in_list)
 
 # A single member larger than this is skipped rather than written into the case.
 MAX_MEMBER_BYTES = 2 * 1024 ** 3
@@ -304,6 +304,8 @@ def _member_kind(name: str, data: bytes, documents: bool = False) -> tuple[str, 
     kind = classify(ext)
     if kind == "other" or (kind != "other" and is_appledouble(name, data[:16])):
         kind = _kind_from_magic(data[:16])
+    if kind == "other":
+        kind = kind_in_list(ext, data[:16], len(data), lambda: data)
     if kind == "other" and documents and is_document(name, data[:16]):
         kind = "archive"
     if kind == "archive" and not ext:

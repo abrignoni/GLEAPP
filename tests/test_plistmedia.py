@@ -13,7 +13,10 @@ import json
 import plistlib
 import sqlite3
 import struct
+import sys
+import tarfile
 import time
+import types
 import zipfile
 from pathlib import Path
 
@@ -22,8 +25,13 @@ import numpy as np
 import pytest
 from PIL import Image
 
+sys.path.insert(0, str(Path(__file__).parent))
+
+from ewfwriter import write_ewf                        # pylint: disable=import-error
+from fatwriter import build_fat32                      # pylint: disable=import-error
 from gleapp import archive, hashdb, hashstore, lava, plistmedia, report, stash
 from gleapp.case import Source, open_case
+from gleapp.ingest import kind_in_list
 from gleapp.pipeline import ingest_sources, process, rematch_hashes
 
 # pylint: disable=redefined-outer-name
@@ -598,3 +606,172 @@ def test_rows_read_before_the_hashes_were_kept_get_only_those(one, tmp_path, med
     new = _info(_row(one, "one.mp4"))
     assert ("md5" in new) is there
     assert {k: v for k, v in new.items() if k not in ("md5", "sha1")} == old
+
+
+# ---- lists whose names have no extension ----------------------------------------------
+@pytest.fixture(scope="module")
+def bare(files):
+    """Name in the evidence -> bytes. The names have no extension but the last."""
+    return {"video": files["one.mp4"], "several": files["several.mp4"],
+            "picture": files["picture.mp4"], "sound": files["sound.mp4"],
+            "start": files["start.mp4"], "piece": files["piece.m4v"],
+            "nothing": files["nothing.mp4"], "damaged": files["damaged.mp4"],
+            "xml": files["xml.mp4"], "picture.caar": files["picture.mp4"]}
+
+
+KEPT = {"video": "video", "several": "video", "picture": "image"}
+
+
+def _nested(z: io.BytesIO, bare):
+    with zipfile.ZipFile(z, "w") as inner:
+        for n, b in bare.items():
+            inner.writestr(n, b)
+    return z.getvalue()
+
+
+@pytest.mark.parametrize("stage", [False, True])
+@pytest.mark.parametrize("how", ["folder", "zip", "tar", "tar.gz", "nested", "E01"])
+def test_a_list_without_an_extension_is_listed_for_a_picture_or_video_inside(
+        how, stage, bare, media, tmp_path):
+    if how == "folder":
+        src = Source("ev", str(tmp_path / "ev"), stage=stage)
+        (tmp_path / "ev").mkdir()
+        for n, b in bare.items():
+            (tmp_path / "ev" / n).write_bytes(b)
+    elif how in ("zip", "nested"):
+        src = Source("ev", str(tmp_path / "ev.zip"), kind="archive", stage=stage)
+        with zipfile.ZipFile(tmp_path / "ev.zip", "w") as z:
+            for n, b in ({"in.zip": _nested(io.BytesIO(), bare)} if how == "nested"
+                         else bare).items():
+                z.writestr("app/" + n, b)
+    elif how == "E01":
+        # FAT short names: the .caar list becomes .CAA
+        fat = [(n.partition(".")[0].upper(), n.partition(".")[2][:3].upper(), b,
+                (2023, 6, 1, 12, 30, 0)) for n, b in bare.items()]
+        src = Source("ev", str(write_ewf(tmp_path, "acq", build_fat32(fat))[0]),
+                     kind="archive", stage=stage)
+    else:
+        src = Source("ev", str(tmp_path / f"ev.{how}"), kind="archive", stage=stage)
+        with tarfile.open(src.path, "w:gz" if how == "tar.gz" else "w") as t:
+            for n, b in bare.items():
+                member = tarfile.TarInfo("app/" + n)
+                member.size = len(b)
+                t.addfile(member, io.BytesIO(b))
+    c = open_case(tmp_path / "case", create=True)
+    ingest_sources(c, [src])
+    process(c, workers=2, similar=False)
+    rows = {Path(r["rel_path"]).name.lower(): r for r in c.db.iter_files()
+            if r["kind"] != "archive"}
+    assert {n: r["kind"] for n, r in rows.items()} == KEPT
+    for n, inner in (("video", media["clip"]), ("several", media["bigger"]),
+                     ("picture", media["jpg"])):
+        r = rows[n]
+        # the row's hashes are the list's, those of the file inside are beside them
+        assert (r["sha256"], r["size"], r["error"]) == (_sha(bare[n]), len(bare[n]), None)
+        assert r["thumb"] and _info(r)["sha256"] == _sha(inner)
+    assert _info(rows["several"])["found"] == 3
+    c.close()
+
+
+class _Logical:
+    """What the reader gives for an L01, as far as the listing uses it."""
+    checksum_errors: list = []
+
+    def __init__(self, path, entries):
+        self.paths, self.logical_entries = [str(path)], entries
+        self.format = archive.ewfprobe.FORMAT_L01
+
+    def open_entry(self, entry):
+        return entry.fin()
+
+    def close(self):
+        """Nothing to release."""
+
+
+def _entry(name, data, fin=None):
+    return types.SimpleNamespace(names=(name,), path=name, size=len(data), times={},
+                                 is_folder=False, md5=None, sha1=None,
+                                 fin=fin or (lambda: io.BytesIO(data)))
+
+
+def test_logical_evidence_lists_them_and_counts_one_it_cannot_read(
+        bare, tmp_path, monkeypatch):
+    class Fails(io.BytesIO):
+        def read(self, n=-1):
+            if self.tell() >= 16:
+                raise OSError("unreadable")
+            return super().read(n)
+
+    ev = tmp_path / "ev.L01"
+    ev.write_bytes(b"LVF\x09\x0d\x0a\xff\x00" + bytes(4096))
+    image = _Logical(ev, [_entry(n, b) for n, b in bare.items()]
+                     + [_entry("lost", bare["video"], lambda: Fails(bare["video"]))])
+    monkeypatch.setattr(archive.ewfprobe, "open_ewf", lambda *a, **k: image)
+    archive._drop_logical(ev)                            # pylint: disable=protected-access
+    c = open_case(tmp_path / "case", create=True)
+    archive.ingest_archive(c, Source("ev", str(ev), kind="archive"))
+    assert {r["orig_path"]: r["kind"] for r in c.db.iter_files()} == KEPT
+    assert c.db.get_meta(f"{archive._meta_key('ev')}:failed") == "1"  # pylint: disable=protected-access
+    archive._drop_logical(ev)                            # pylint: disable=protected-access
+    c.close()
+
+
+def test_a_list_that_cannot_be_read_is_counted_and_the_rest_is_listed(bare, tmp_path):
+    with zipfile.ZipFile(tmp_path / "ev.zip", "w") as z:
+        for n in ("bad", "video"):
+            z.writestr("app/" + n, bare["video"])
+    raw = bytearray((tmp_path / "ev.zip").read_bytes())
+    raw[raw.index(b"bplist00") + 100] ^= 0xFF            # its checksum no longer matches
+    (tmp_path / "ev.zip").write_bytes(raw)
+    c = open_case(tmp_path / "case", create=True)
+    ingest_sources(c, [Source("ev", str(tmp_path / "ev.zip"), kind="archive")])
+    assert [Path(r["rel_path"]).name for r in c.db.iter_files()] == ["video"]
+    assert c.db.get_meta(f"{archive._meta_key('ev')}:failed") == "1"  # pylint: disable=protected-access
+    c.close()
+
+
+def test_what_is_read_whole_while_listing_has_a_limit(bare, monkeypatch):
+    data, asked = bare["picture"], []
+
+    def read():
+        asked.append(1)
+        return data
+
+    def kind(ext="", head=data[:16], size=len(data), get=read):
+        return kind_in_list(ext, head, size, get)
+
+    assert kind() == "image" and len(asked) == 1
+    # another extension, or no property list: decided without reading it
+    assert kind(ext=".caar") == kind(head=b"plain text") == "other" and len(asked) == 1
+    monkeypatch.setattr(plistmedia, "MAX_LIST_BYTES", len(data) - 1)
+    assert kind() == "other" and len(asked) == 1
+    monkeypatch.setattr(plistmedia, "MAX_LIST_BYTES", len(data))
+    for error in (OSError("gone"), MemoryError()):
+        def fails(error=error):
+            raise error
+        assert kind(get=fails) == "other"
+
+
+def test_a_list_cut_anywhere_never_stops_the_listing(bare):
+    data = bare["picture"]
+    for keep in [*range(8, 60), *range(60, len(data), 211), len(data) - 1]:
+        cut = data[:keep]
+        assert kind_in_list("", cut[:16], keep, lambda cut=cut: cut) == "other"
+
+
+def test_a_deleted_list_without_an_extension_is_recovered(bare, tmp_path, monkeypatch):
+    """The reader's own recovery is tested in test_ntfs_deleted; here it is given a
+    deleted record that holds each list."""
+    c = open_case(tmp_path / "case", create=True)
+    image = write_ewf(tmp_path, "acq", build_fat32(
+        [("NOTES", "TXT", b"text", (2023, 6, 1, 12, 30, 0))]))[0]
+    ingest_sources(c, [Source("ev", str(image), kind="archive")])
+    gone = [types.SimpleNamespace(name=n, size=len(b), is_dir=False, recoverable=True,
+                                  data=b, first_cluster=100 + i, times=None)
+            for i, (n, b) in enumerate(bare.items())]
+    monkeypatch.setattr(archive.qnxprobe.Fat32Walker, "deleted_files", lambda self: gone)
+    monkeypatch.setattr(archive.qnxprobe.Fat32Walker, "read_deleted",
+                        lambda self, e, limit=None: iter([e.data[:limit]]))
+    assert archive.recover_deleted(c, "ev")[0] == len(KEPT)
+    assert {r["orig_name"]: r["kind"] for r in c.db.iter_files("origin='deleted'")} == KEPT
+    c.close()
