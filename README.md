@@ -208,14 +208,12 @@ Silicon releases from 4.8.1.78 to 5.0.0.93 carry them, so pinning an older versi
 not help. Intel Mac wheels are different: they carried them through 4.12, and from 4.13
 on they bundle no FFmpeg at all.
 
-Build the macOS app in an environment where OpenCV comes from conda-forge, with
-FFmpeg pinned to its LGPL build. libabseil is pinned too: conda-forge's current
-Intel OpenCV build links that version and fails to load with a newer one.
+Build the macOS app in an environment where OpenCV comes from conda-forge, with its LGPL
+FFmpeg. The packages are listed with their SHA-256 in `packaging/macos/`, one list for each
+kind of Mac (`osx-64.txt` is Intel), and `packaging/macos/lock.py` writes them anew.
 
 ```bash
-micromamba create -p ./build-env -c conda-forge python=3.12 \
-    "py-opencv[version='>=5',build='headless*']" "ffmpeg=*=lgpl*" \
-    "libabseil=20260526"
+micromamba create -p ./build-env -f packaging/macos/osx-arm64.txt
 grep -v opencv requirements.txt > /tmp/req.txt
 ./build-env/bin/python -m pip install -r /tmp/req.txt -e .[build]
 ```
