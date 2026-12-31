@@ -772,7 +772,7 @@ def _add_inner_hashes(case: Case) -> None:
                 info = plistmedia.read(local).info
         except (OSError, archive.ArchiveUnavailable):
             continue
-        if info and plistmedia.same_file(r["inside_info"], info):
+        if info := plistmedia.with_hashes(r["inside_info"], info):
             case.db.update_file(r["id"], inside_info=info)
     case.db.commit()
 

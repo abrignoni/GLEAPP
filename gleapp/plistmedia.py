@@ -336,10 +336,14 @@ def hashes_missing(row) -> bool:
     return "sha256" in got and not ("md5" in got and "sha1" in got)
 
 
-def same_file(info: str, other: str) -> bool:
-    """Whether two ``inside_info`` texts are of one inner file, by its SHA-256."""
-    a, b = (_info({"inside_info": x}).get("sha256") for x in (info, other))
-    return a is not None and a == b
+def with_hashes(info: str, again: str | None) -> str | None:
+    """``info`` with the MD5 and SHA1 of ``again``, both ``inside_info`` texts, or None
+    when they are not of one inner file by its SHA-256. The rest stays as it was: the list
+    read again can be another one that holds the same file."""
+    old, new = (_info({"inside_info": x}) for x in (info, again))
+    if not old.get("sha256") or old["sha256"] != new.get("sha256"):
+        return None
+    return json.dumps({**old, "md5": new["md5"], "sha1": new["sha1"]})
 
 
 # which of the two files a known-hash hit is of. A hit's ``of`` is INSIDE or absent.

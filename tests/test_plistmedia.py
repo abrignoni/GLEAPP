@@ -564,7 +564,7 @@ def test_every_way_out_says_which_file_was_hit(one, tmp_path, files, media):
         assert all("inside_desc" in f for f in found)
 
 
-@pytest.mark.parametrize("evidence", ["there", "gone", "other"])
+@pytest.mark.parametrize("evidence", ["there", "gone", "other", "same file in another list"])
 def test_rows_read_before_the_hashes_were_kept_get_only_those(one, tmp_path, media, evidence):
     fid = _row(one, "one.mp4")["id"]
     old = {k: v for k, v in _info(_row(one, "one.mp4")).items() if k not in ("md5", "sha1")}
@@ -589,8 +589,12 @@ def test_rows_read_before_the_hashes_were_kept_get_only_those(one, tmp_path, med
         path.unlink()
     elif evidence == "other":
         path.write_bytes(_keyed(media["bigger"]))
+    elif evidence != "there":
+        path.write_bytes(_keyed(media["clip"], 5))
     process(one, workers=1, similar=False)
     assert state() == before
-    there = evidence == "there"
+    there = evidence in ("there", "same file in another list")
     assert _hits(one, "one.mp4") == ([("inner", "md5", "inside")] if there else [])
-    assert ("md5" in _info(_row(one, "one.mp4"))) is there
+    new = _info(_row(one, "one.mp4"))
+    assert ("md5" in new) is there
+    assert {k: v for k, v in new.items() if k not in ("md5", "sha1")} == old
