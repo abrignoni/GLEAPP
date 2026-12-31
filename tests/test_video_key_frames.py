@@ -532,10 +532,10 @@ IMM5 = pytest.mark.skipif(
     reason="OpenCV's macOS package from PyPI stops at an IMM5 file")
 
 
-def _imm5(codec: str, path: Path) -> Path:
+def _imm5(codec: str, path: Path, mark: int = 0x10) -> Path:
     """The packets of ``keys-<codec>.mp4`` as an IMM5 recording in an AVI, each with the 24
-    bytes in front that libavcodec/imm5.c reads: the kind at 1, the size at 4. Every packet
-    is marked as a key frame."""
+    bytes in front that libavcodec/imm5.c reads: the kind at 1, the size at 4. ``mark``
+    is 0x10 when every packet is marked as a key frame."""
     # pylint: disable=no-member
     cap, packets = cv2.VideoCapture(str(FIXTURES / f"keys-{codec}.mp4"), cv2.CAP_FFMPEG,
                                     [cv2.CAP_PROP_FORMAT, -1]), []
@@ -555,7 +555,7 @@ def _imm5(codec: str, path: Path) -> Path:
     strf = struct.pack("<IiiHH4sIiiII", 40, 128, 96, 1, 24, b"IMM5", 128 * 96 * 3, 0, 0, 0, 0)
     movi, index = b"", b""
     for one in packets:
-        index += b"00dc" + struct.pack("<III", 0x10, 4 + len(movi), len(one))
+        index += b"00dc" + struct.pack("<III", mark, 4 + len(movi), len(one))
         movi += chunk(b"00dc", one)
     track = chunk(b"LIST", b"strl" + chunk(b"strh", strh) + chunk(b"strf", strf))
     path.write_bytes(chunk(b"RIFF", b"AVI " + chunk(b"LIST", b"hdrl" + chunk(b"avih", avih) + track)
@@ -564,8 +564,9 @@ def _imm5(codec: str, path: Path) -> Path:
 
 
 @IMM5
-def test_an_imm5_recording_with_hevc_is_drawn_by_the_computers_decoder(tmp_path, monkeypatch):
-    clip = _imm5("hevc", tmp_path / "a.avi")
+@pytest.mark.parametrize("mark", [0x10, 0])
+def test_an_imm5_recording_with_hevc_is_drawn_by_the_computers_decoder(tmp_path, monkeypatch, mark):
+    clip = _imm5("hevc", tmp_path / "a.avi", mark)
     got = media.extract_video(clip, tmp_path / "t", count=8)
     assert got["error"] == ""
     assert [(round(t), _second(im)) for t, _n, im in got["frames"]] == [(i, i) for i in range(8)]

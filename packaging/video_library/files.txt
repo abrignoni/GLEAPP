@@ -1,0 +1,8 @@
+# Written for OpenCV 5.1.0.95 (PyPI) and libopencv 5.0.0 with ffmpeg 9.0.2 (conda-forge).
+# kind, file, SHA-256 of the library OpenCV comes with (macOS: the package it is from), SHA-256
+# of ours
+release https://github.com/abrignoni/gleapp-video-library/releases/download/ffmpeg-9.0.2-1
+windows-x64 windows-x64-opencv_videoio_ffmpeg_64.dll 939bb62c07dd6884fef14d31bd423aee1be8f6a08cac599593b73540b8e3c326 f1d9c1d7c1037e8cb50145e35cef7384481280b4c001dd436b79c43ad6e6aad4
+linux-x64 linux-x64-libavcodec-e863e0e1.so.63.1.102 5ca40b2c8ae71f87c3328d84d5635f7e14ac6892a677808e8282d389a2985311 2c720a17beb5f4a64a47a03906d5f2d3c1b4a4742c93a904fcd3e8f686ac1afa
+macos-arm64 macos-arm64-libavcodec.63.dylib ffmpeg-9.0.2-lgpl_ha6b1e4b_7 afb3cd4a53e5cb7114a66df1720c84f5e10ff894e2ea8a8e1cfe7e6826c0d618
+macos-x64 macos-x64-libavcodec.63.dylib ffmpeg-9.0.2-lgpl_h2734629_7 7d08602ca79f734db8000a504e0949449b521d6e967365e5fdafb3dbd81438cf

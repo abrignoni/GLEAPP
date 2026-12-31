@@ -95,6 +95,12 @@ jobs:
           python -m pip install --prefer-binary -e ".[build]"
           python -c "import cv2; print('cv2', cv2.__version__, cv2.__file__)"
 
+      # FFmpeg inside OpenCV without an HEVC decoder: GLEAPP gives HEVC to the computer's own.
+      # The script first makes sure that its check sees the decoder of the one it replaces.
+      - name: The video library without HEVC
+        shell: bash
+        run: python packaging/video_library/install.py
+
       # Windows ships only the single-file executable, in its portable zip; see release.yml.
       # The Inno Setup installer is no longer built here, since no release carries it.
       - name: Phase 1, the executable
@@ -212,6 +218,16 @@ jobs:
           python packaging/build.py installer
           ls -l dist/GLEAPP-*.dmg
 
+      - name: The finished download decodes no HEVC
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) FILE=dist/GLEAPP.exe ;;
+            macOS) FILE="$(ls dist/GLEAPP-*.dmg)" ;;
+            *) FILE=dist/GLEAPP ;;
+          esac
+          python packaging/video_library/check_download.py "$FILE"
+
       # The disk image holds the whole .app, so macOS uploads only that. The folder build and
       # the bare .app beside it were the same program twice more, 1.6 GB in all.
       - name: Upload the build
@@ -291,6 +307,10 @@ jobs:
       - name: Install and run both packages
         shell: bash
         run: bash packaging/check_linux_packages.sh "$VERSION"
+
+      - name: The packages decode no HEVC
+        shell: bash
+        run: for f in dist/gleapp_*.deb dist/gleapp-*.rpm; do python packaging/video_library/check_download.py "$f"; done
 
       - name: Upload the packages
         uses: actions/upload-artifact@v4

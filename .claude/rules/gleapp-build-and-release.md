@@ -81,6 +81,28 @@ SHA-256, and nothing newer, security fixes included. Before a release run
 `python packaging/macos/lock.py <micromamba>` on a Mac, read the diff of the two lists and land
 it through a pull request, whose test builds try both Macs.
 
+## The video library
+
+The downloads carry no HEVC decoder; the computer's own is used. `packaging/video_library/install.py`
+puts our build of FFmpeg's codec library into the installed OpenCV before PyInstaller runs, and
+`check_download.py` reads the finished download: the library must be ours, and a file it does not
+know that names HEVC fails the build. `files.txt` names the release in
+abrignoni/gleapp-video-library and the SHA-256 of each file.
+
+The library fits one version of OpenCV and FFmpeg. OpenCV is pinned for the builds in the `build`
+extra of `pyproject.toml` (Windows, Linux) and in `packaging/macos/`. For a new version:
+
+1. Set the versions in `packaging/video_library/build_*.sh` and `video_library.yml`, and bring
+   `options.sh` in line with the settings of the new library, which the build scripts compare.
+2. Land that by pull request. `video_library.yml` builds and checks all four.
+3. Run the workflow on main and put its files in a new release of gleapp-video-library, never
+   into an old one: older versions of GLEAPP are built from those.
+4. Put the new release, versions and SHA-256 values into `files.txt`, and the version of FFmpeg
+   into `FFMPEG_NOTE` in `tools/make_notices.py`.
+
+`install.py` stops the build when OpenCV's library, or on macOS the ffmpeg package, is not the
+one named in `files.txt`. So a `lock.py` run that brings a new ffmpeg needs these steps too.
+
 ## Windows signing with Azure
 
 Windows is signed with the owner's Azure account: signing account `leappsigning`,

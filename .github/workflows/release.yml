@@ -114,6 +114,12 @@ jobs:
           python -m pip install --prefer-binary -e ".[build]"
           python -c "import cv2; print('cv2', cv2.__version__, cv2.__file__)"
 
+      # FFmpeg inside OpenCV without an HEVC decoder: GLEAPP gives HEVC to the computer's own.
+      # The script first makes sure that its check sees the decoder of the one it replaces.
+      - name: The video library without HEVC
+        shell: bash
+        run: python packaging/video_library/install.py
+
       # The tag names the version the assets will be published under, and
       # gleapp/__init__.py names the version the app reports. A release where those
       # disagree ships a binary that tells the examiner one thing while the download
@@ -315,6 +321,11 @@ jobs:
           esac
           ls -l assets/
 
+      # The signed Windows zip is checked again in check-windows.
+      - name: The finished download decodes no HEVC
+        shell: bash
+        run: python packaging/video_library/check_download.py assets/GLEAPP-*
+
       # The release takes assets-* only, so an unsigned Windows zip cannot reach it.
       - name: Upload the assets
         uses: actions/upload-artifact@v4
@@ -444,6 +455,9 @@ jobs:
             exit 1
           fi
 
+      - name: The signed download decodes no HEVC
+        run: python packaging/video_library/check_download.py signed/GLEAPP-*-windows-x64-portable.zip
+
       - name: Run the signed executable
         run: |
           WANT="GLEAPP $(python -c "import sys; sys.path.insert(0, 'packaging'); import build; print(build.read_version())")"
@@ -522,6 +536,10 @@ jobs:
           mv dist/gleapp_*.deb "assets/$STEM.deb"
           mv dist/gleapp-*.rpm "assets/$STEM.rpm"
           ls -l assets/
+
+      - name: The packages decode no HEVC
+        shell: bash
+        run: for f in assets/*; do python packaging/video_library/check_download.py "$f"; done
 
       - name: Upload the assets
         uses: actions/upload-artifact@v4

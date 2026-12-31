@@ -226,6 +226,21 @@ these libraries appears.
 Windows needs none of this. Its OpenCV wheel ships one FFmpeg DLL built without
 `--enable-gpl`, whose only external codecs are libopenh264, libvpx and libaom.
 
+#### The video library of the downloads
+
+The downloads carry no HEVC decoder; the computer's own is used. OpenCV's packages come with
+one, inside FFmpeg's libavcodec (one DLL on Windows). The builds put GLEAPP's own build of the
+same FFmpeg in its place:
+
+```bash
+python packaging/video_library/install.py            # changes the environment it runs in
+python packaging/video_library/check_download.py dist/GLEAPP
+```
+
+The libraries, their source and the build settings are at
+[gleapp-video-library](https://github.com/abrignoni/gleapp-video-library), and the scripts are in
+`packaging/video_library/`. A build without this step works too, with OpenCV's own library in it.
+
 The build bundles Python, OpenCV, Pillow, NumPy, SciPy, Flask and pywebview:
 ~110–140 MB one-folder, ~90 MB one-file. It does **not** bundle the WebView2
 runtime; see `packaging/installer.iss` for how to chain the Evergreen
