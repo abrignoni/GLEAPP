@@ -1,0 +1,137 @@
+name: Video library
+
+# Builds the FFmpeg library the downloads carry inside OpenCV, without an HEVC decoder:
+# GLEAPP hands HEVC to the computer's own decoder (gleapp/keyframes.py). Everything else is
+# as in the FFmpeg OpenCV comes with, which the check jobs compare codec by codec.
+#
+# This takes about half an hour and is needed only when OpenCV's FFmpeg changes, so it runs
+# by hand and when its own files change. The files it makes are kept, and an ordinary build
+# of GLEAPP does not compile them.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'packaging/video_library/**'
+      - '.github/workflows/video_library.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: windows-x64, os: ubuntu-24.04, script: build_windows.sh work out}
+          - {name: linux-x64, os: ubuntu-24.04, script: build_linux.sh out}
+          - {name: macos-arm64, os: macos-latest, script: build_mac.sh work out}
+          - {name: macos-x64, os: macos-15-intel, script: build_mac.sh work out}
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: bash packaging/video_library/${{ matrix.script }}
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: built-${{ matrix.name }}
+          path: out
+          retention-days: 7
+
+  check:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: windows-x64, os: windows-latest}
+          - {name: linux-x64, os: ubuntu-24.04}
+          - {name: macos-arm64, os: macos-latest, opencv: headless_h3b8e439_12, ffmpeg: lgpl_ha6b1e4b_7,
+             mamba: osx-arm64/micromamba-2.10.0-0.tar.bz2, mamba_sha256: acef4eaab19ec2174ad5a449e5aad981ca326270db819502ff096a92fc31caa6}
+          - {name: macos-x64, os: macos-15-intel, opencv: headless_hc6ff45e_12, ffmpeg: lgpl_h2734629_7,
+             mamba: osx-64/micromamba-2.10.0-0.tar.bz2, mamba_sha256: 17b20c4271d65c030a5c86788f5ca86eb575187209f626edabdb8c6a875c6838}
+    name: check (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: built-${{ matrix.name }}
+          path: out
+
+      - name: macOS, OpenCV from conda-forge
+        if: runner.os == 'macOS'
+        run: |
+          source packaging/video_library/options.sh
+          fetch "https://conda.anaconda.org/conda-forge/${{ matrix.mamba }}" ${{ matrix.mamba_sha256 }} mamba.tar.bz2
+          tar -xjf mamba.tar.bz2 bin/micromamba
+          ./bin/micromamba create -y -q -p ./build-env -c conda-forge --no-rc python=3.12 py-opencv \
+            "libopencv=5.0.0=${{ matrix.opencv }}" "ffmpeg=9.0.2=${{ matrix.ffmpeg }}" pillow
+          echo "$PWD/build-env/bin" >> "$GITHUB_PATH"
+      - name: GLEAPP and what its tests need
+        run: |
+          [ "$RUNNER_OS" = macOS ] || python -m pip install "opencv-python-headless==5.1.0.95"
+          python -m pip install --prefer-binary -e ".[dev]"
+
+      # The library OpenCV comes with has to fail, or the check below sees nothing.
+      - name: The library to replace
+        run: |
+          python packaging/video_library/library.py list before.json
+          if python packaging/video_library/library.py hevc; then echo "it was not told apart"; exit 1; fi
+          if [ "$RUNNER_OS" != macOS ]; then       # there, conda writes its folder into the file
+            cmp "$(python packaging/video_library/library.py where)" out/old/*
+          fi
+      - name: Put the new one in its place
+        run: cp out/"$(basename out/old/*)" "$(python packaging/video_library/library.py where)"
+      - name: No HEVC, and every other codec
+        run: |
+          python packaging/video_library/library.py hevc
+          python packaging/video_library/library.py list after.json
+          python packaging/video_library/library.py compare before.json after.json
+      - name: GLEAPP's video tests with it
+        run: python -m pytest tests/test_video_key_frames.py -q
+
+  # The four files, what they were built from, and their checksums, in one artifact.
+  collect:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: built-*
+          path: built
+      - name: Collect
+        run: |
+          mkdir -p files source
+          for folder in built/built-*; do
+            name="${folder#built/built-}"
+            library="$(basename "$folder"/old/*)"
+            cp "$folder/$library" "files/$name-$library"
+            cp -R "$folder/source" "source/$name"
+          done
+          cp -R packaging/video_library .github/workflows/video_library.yml source/
+          cp source/linux-x64/ffmpeg-*.tar.gz source/
+          rm source/linux-x64/ffmpeg-*.tar.gz
+          tar -czf files/source.tar.gz source
+          cd files
+          sha256sum * | tee SHA256SUMS.txt
+          [ "$(wc -l < SHA256SUMS.txt)" = 5 ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video-library
+          path: files
+          retention-days: 90
+          if-no-files-found: error

@@ -157,8 +157,10 @@ def test_a_mirrored_video_is_mirrored(tmp_path, codec, matrix, corner):
     a, b, c, d = (v << 16 for v in matrix)
     data[at:at + 20] = struct.pack(">5i", a, b, 0, c, d)
     path = _write(tmp_path, bytes(data))
-    for frames in (media.extract_video(path, tmp_path / "t", count=1)["frames"],
-                   media.extract_keyframes(path, tmp_path / "t", count=1)):
+    ways = [media.extract_video(path, tmp_path / "t", count=1)["frames"]]
+    if codec == "h264":           # OpenCV is not asked to decode HEVC, and need not be able to
+        ways.append(media.extract_keyframes(path, tmp_path / "t", count=1))
+    for frames in ways:
         im = frames[0][2]
         # the clip has a black square in its lower left corner
         y, x = np.argwhere(np.asarray(im.convert("L")) < 40).mean(axis=0)

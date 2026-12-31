@@ -1,0 +1,65 @@
+IMM5 is a recorder's format that holds H.264 or HEVC. FFmpeg builds its decoder only together
+with the HEVC one; this keeps it, for H.264, in a build without.
+
+diff --git a/configure b/configure
+index 374bd5c..f21a8c9 100644
+--- a/configure
++++ b/configure
+@@ -3227,7 +3227,8 @@ hymt_decoder_select="huffyuv_decoder"
+ iac_decoder_select="imc_decoder"
+ imc_decoder_select="bswapdsp sinewin"
+ imm4_decoder_select="bswapdsp idctdsp"
+-imm5_decoder_select="h264_decoder hevc_decoder"
++imm5_decoder_select="h264_decoder"
++imm5_decoder_suggest="hevc_decoder"
+ indeo3_decoder_select="hpeldsp"
+ indeo4_decoder_select="ividsp"
+ indeo5_decoder_select="ividsp"
+diff --git a/libavcodec/imm5.c b/libavcodec/imm5.c
+index d130db7..625ec12 100644
+--- a/libavcodec/imm5.c
++++ b/libavcodec/imm5.c
+@@ -22,6 +22,8 @@
+ #include "libavutil/attributes_internal.h"
+ #include "libavutil/intreadwrite.h"
+ 
++#include "config_components.h"
++
+ #include "avcodec.h"
+ #include "codec_internal.h"
+ 
+@@ -67,6 +69,7 @@ static av_cold int imm5_init(AVCodecContext *avctx)
+     if (ret < 0)
+         return ret;
+ 
++#if CONFIG_HEVC_DECODER
+     EXTERN const FFCodec ff_hevc_decoder;
+     ctx->hevc_avctx = avcodec_alloc_context3(&ff_hevc_decoder.p);
+     if (!ctx->hevc_avctx)
+@@ -78,6 +81,7 @@ static av_cold int imm5_init(AVCodecContext *avctx)
+     ret = avcodec_open2(ctx->hevc_avctx, NULL, NULL);
+     if (ret < 0)
+         return ret;
++#endif
+ 
+     return 0;
+ }
+@@ -97,6 +101,8 @@ static int imm5_decode_frame(AVCodecContext *avctx, AVFrame *frame,
+ 
+         if (codec_type == 0xA) {
+             codec_avctx = ctx->hevc_avctx;
++            if (!codec_avctx)
++                return AVERROR_DECODER_NOT_FOUND;
+         } else if (index == 17) {
+             index = 4;
+         } else if (index == 18) {
+@@ -165,7 +171,8 @@ static av_cold void imm5_flush(AVCodecContext *avctx)
+     IMM5Context *ctx = avctx->priv_data;
+ 
+     avcodec_flush_buffers(ctx->h264_avctx);
+-    avcodec_flush_buffers(ctx->hevc_avctx);
++    if (ctx->hevc_avctx)
++        avcodec_flush_buffers(ctx->hevc_avctx);
+ }
+ 
+ static av_cold int imm5_close(AVCodecContext *avctx)
