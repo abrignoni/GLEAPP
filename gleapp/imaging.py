@@ -1125,32 +1125,71 @@ _OTHER_END = bytes(1) + bytes(i * 73 % 251 for i in range(1, 4096)) + b"\xff\xd9
 _WHOLE_TWICE = 25_000_000
 
 
-def _jpeg_cut(src: str | Path, one_scan: bool) -> str:
-    """The note of a JPEG without its end mark, or "" when the whole picture is there.
-
-    It is decoded twice, with two different endings put behind it. A whole picture comes
-    out the same, because its decoder never gets to them. One cut exactly between two
-    scans is not noticed, nor is a large one that lacks only fine detail."""
-    data = Path(src).read_bytes()
-    why, kept = _CUT, data.rstrip(b"\0")
-    if len(data) - len(kept) >= _NO_DATA:
-        why, data = _ZEROS, kept
-    if data.endswith(b"\xff\xd9"):
-        return ""
+def _two_endings(data: bytes) -> tuple[bool, float]:
+    """Whether a JPEG decodes to the same picture whichever of two endings is put behind
+    it, and about how much of it is the same. A whole picture is, because its decoder
+    never gets to them."""
     drawn = []
-    try:
-        for end in (b"\xff\xd9", _OTHER_END):
-            im = JpegImagePlugin.JpegImageFile(io.BytesIO(data + end))
-            if im.width * im.height > _WHOLE_TWICE:
-                im.draft(None, (max(im.width // _EIGHTH, 1), max(im.height // _EIGHTH, 1)))
-            im.load()
-            drawn.append(im)
-    except (OSError, SyntaxError, ValueError):      # of the decoder: the file is in memory
-        return _damage_text(why)
-    differs = ImageChops.difference(drawn[0], drawn[1]).getbbox()
-    if not differs:
+    for end in (b"\xff\xd9", _OTHER_END):
+        im = JpegImagePlugin.JpegImageFile(io.BytesIO(data + end))
+        line = 8 * max(la[2] for la in im.layer)       # the height of a line of blocks
+        if im.width * im.height > _WHOLE_TWICE:
+            im.draft(None, (max(im.width // _EIGHTH, 1), max(im.height // _EIGHTH, 1)))
+            line //= _EIGHTH
+        im.load()
+        drawn.append(im)
+    differs = ImageChops.difference(drawn[0], drawn[1])
+    if not (box := differs.getbbox()):
+        return True, 1.0
+    width, height = differs.size
+    first = differs.crop((0, box[1], width, min(box[1] + line, height))).getbbox()
+    return False, (box[1] + min(line, height - box[1]) * first[0] / width) / height
+
+
+def _all_scans(data: bytes) -> bool:
+    """Whether the scans of a JPEG hold every value of every color to its last bit. One
+    cut exactly between two scans has nothing else to show it."""
+    left: dict[int, dict[int, int]] = {}     # color: value: bits that are still to come
+    at = 2
+    while found := re.compile(rb"\xff+([^\x00\x01\xd0-\xd9\xff])", re.S).search(data, at):
+        code, at = found[1][0], found.end()
+        length = int.from_bytes(data[at:at + 2], "big")
+        body = data[at + 2:at + length]
+        if len(body) < length - 2:
+            return False
+        if 0xC0 <= code <= 0xCF and code not in (0xC4, 0xC8, 0xCC):
+            left = {body[6 + 3 * n]: dict.fromkeys(range(64), 99) for n in range(body[5])}
+        elif code == 0xDA:
+            first, last, bits = body[-3:]
+            for n in range(body[0]):
+                left[body[1 + 2 * n]].update(dict.fromkeys(range(first, last + 1), bits & 15))
+        at += length
+    return bool(left) and not any(bits for color in left.values() for bits in color.values())
+
+
+def _jpeg_cut(src: str | Path, one_scan: bool) -> str:
+    """The note of a JPEG without its end mark, or "" when the whole picture is there. A
+    large one that lacks only fine detail of its last scan is not noticed."""
+    data = Path(src).read_bytes()
+    kept = data.rstrip(b"\0")
+    zeros = len(data) - len(kept) >= _NO_DATA
+    if (kept if zeros else data).endswith(b"\xff\xd9"):
         return ""
-    return _damage_text(why, differs[1] / drawn[0].height if one_scan else None)
+    why = _ZEROS if zeros else _CUT
+    try:                                     # the file is in memory: errors are the decoder's
+        whole, share = _two_endings(data)
+        if whole and zeros:
+            # An even area can be stored as zeros. Then all of them are needed; those a
+            # file was filled up with are more than that.
+            if _two_endings(data[:-_NO_DATA // 2])[0]:
+                whole, share = _two_endings(kept)
+        elif zeros:
+            share = _two_endings(kept)[1]
+        if whole and _all_scans(data):
+            return ""
+    except (OSError, SyntaxError, ValueError, IndexError, KeyError):
+        return _damage_text(why)
+    return _damage_text(why, share if one_scan and not whole else None)
 
 
 def _png_need(header: bytes) -> tuple[int, bool]:

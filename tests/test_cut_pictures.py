@@ -62,6 +62,42 @@ def test_a_whole_picture_has_no_note(tmp_path, name):
         assert _note(tmp_path, name, whole) is None, what
 
 
+def test_a_jpeg_cut_exactly_between_two_scans_has_a_note(tmp_path):
+    data = _picture(format="JPEG", progressive=True)
+    scans = [at for at in range(len(data)) if data[at:at + 2] == b"\xff\xda"]
+    assert len(scans) > 4
+    for at in scans[1:]:
+        cut = data.rindex(b"\xff\xc4", 0, at)          # the table in front of the scan
+        assert _note(tmp_path, "a.jpg", data[:cut]).startswith(CUT)
+
+
+@pytest.mark.parametrize("size", [(4000, 16), (4000, 8), (900, 60)])
+def test_a_low_picture_is_measured_along_its_lines(tmp_path, size):
+    out = io.BytesIO()
+    Image.effect_noise(size, 90).convert("RGB").save(out, "JPEG")
+    path = tmp_path / "a.jpg"
+    path.write_bytes(out.getvalue()[:len(out.getvalue()) * 3 // 4])
+    note = imaging.load_any(path).info[imaging.CUT_NOTE]
+    assert 65 <= int(note.split("about ")[1].split("%")[0]) <= 78, note
+
+
+def test_an_even_area_stored_as_zeros_is_no_damage(tmp_path):
+    for _ in range(500):                 # until the last byte needs no filling up with ones
+        im = Image.new("L", (800, 800), 128)
+        im.paste(Image.effect_noise((64, 64), 90), (0, 0))
+        out = io.BytesIO()
+        im.save(out, "JPEG", optimize=True)
+        whole = out.getvalue()[:-2]
+        if whole.endswith(bytes(64)):
+            break
+    assert whole.endswith(bytes(64))
+    path = tmp_path / "a.jpg"
+    path.write_bytes(whole)
+    assert imaging.CUT_NOTE not in imaging.load_any(path).info
+    path.write_bytes(whole[:-200])
+    assert imaging.CUT_NOTE in imaging.load_any(path).info
+
+
 def test_a_picture_whose_end_is_empty_says_that(tmp_path):
     data = _picture(format="JPEG")
     half = len(data) // 2
