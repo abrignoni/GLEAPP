@@ -175,6 +175,26 @@ def test_a_large_picture_is_compared_at_an_eighth(tmp_path, monkeypatch):
     assert _note(tmp_path, "a.jpg", data[:-2]) is None
 
 
+def test_a_large_progressive_jpeg_without_its_end_mark_is_not_checked(tmp_path, monkeypatch):
+    """An eighth of its size does not show whether the last scan is complete."""
+    monkeypatch.setattr(imaging, "_WHOLE_TWICE", 1000)
+    ev = tmp_path / "ev"
+    ev.mkdir()
+    data = _picture(format="JPEG", progressive=True)
+    (ev / "a.jpg").write_bytes(data[:-200])              # inside the last scan
+    assert _note(tmp_path, "whole.jpg", data) is None
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    ingest_sources(case, [Source(name="ev", path=str(ev), include_other=True)])
+    process(case, workers=1)
+    [row] = case.db.iter_files()
+    assert row["error"] == imaging.NO_END_MARK and row["thumb"]
+    case.close()
+
+    from gleapp.web import app as appmod
+    ctx = appmod.create_app(case.root).test_client().get("/api/context").get_json()
+    assert ctx["retryable"] == 0, "a second look finds the same"
+
+
 def test_the_case_and_the_reports_say_it(tmp_path):
     ev = tmp_path / "ev"
     ev.mkdir()

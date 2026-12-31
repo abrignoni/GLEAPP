@@ -255,6 +255,7 @@ PARTLY_READ = "Damaged photo: "
 DAMAGED_PICTURE = "Damaged picture: "
 CUT_NOTE = ("gleapp", "cut")       # the key in Image.info; the texts of a PNG have a str
 NOT_CHECKED = "Not checked whether the whole picture is there: "
+NO_END_MARK = f"{NOT_CHECKED}its end mark is missing."
 # The same for a video that is cut short. It can have pictures, and none when a text follows.
 DAMAGED_VIDEO = "Damaged video: "
 # Key frames the decoder refused. It does not say whether they are damaged or not supported.
@@ -1169,7 +1170,8 @@ def _all_scans(data: bytes) -> bool:
 
 def _jpeg_cut(src: str | Path, one_scan: bool) -> str:
     """The note of a JPEG without its end mark, or "" when the whole picture is there. A
-    large one that lacks only fine detail of its last scan is not noticed."""
+    large one in several scans is compared at an eighth, which does not show whether fine
+    detail is missing, so its note says that this was not checked."""
     data = Path(src).read_bytes()
     kept = data.rstrip(b"\0")
     zeros = len(data) - len(kept) >= _NO_DATA
@@ -1186,7 +1188,8 @@ def _jpeg_cut(src: str | Path, one_scan: bool) -> str:
         elif zeros:
             share = _two_endings(kept)[1]
         if whole and _all_scans(data):
-            return ""
+            size = JpegImagePlugin.JpegImageFile(io.BytesIO(data)).size
+            return "" if one_scan or size[0] * size[1] <= _WHOLE_TWICE else NO_END_MARK
     except (OSError, SyntaxError, ValueError, IndexError, KeyError):
         return _damage_text(why)
     return _damage_text(why, share if one_scan and not whole else None)

@@ -842,6 +842,7 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
                   # and so does the one of a picture whose Exif is damaged
                   f"AND NOT (thumb IS NOT NULL AND (error LIKE '{imaging.PARTLY_READ}%' "
                   f"OR error LIKE '{imaging.DAMAGED_PICTURE}%' "
+                  f"OR error LIKE '{imaging.NO_END_MARK}%' "
                   f"OR error LIKE '{imaging.DAMAGED_VIDEO}%' OR error LIKE '{imaging.NOT_DRAWN}%' "
                   f"OR error = '{imaging.DAMAGED_EXIF}'))")
 
