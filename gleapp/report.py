@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from .db import is_uncategorized
-from . import archive, basemaps, categories, exocache, flags, imaging, provenance, staticmap, timeutil, vicdetails  # noqa: F401  (imaging: registers HEIF decoder)
+from . import archive, basemaps, categories, exocache, flags, imaging, plistmedia, provenance, staticmap, timeutil, vicdetails  # noqa: F401  (imaging: registers HEIF decoder)
 from .case import Case
 from .pipeline import heic_decoders, undecoded
 
@@ -35,7 +35,7 @@ _CSV_FIELDS = [
     "hashset_hit", "hashset_cat", "hashset_kind", "hash_matches",
     "stack_id", "vstack_id", "cluster_id", "notes",
     "media_id", "orig_name", "orig_path", "mime", "origin", "content_unverified",
-    "recorded_times", "cache_info",
+    "recorded_times", "cache_info", "inside_info",
     "vic_record_media_id", "vic_series", "vic_flags", "vic_tags", "vic_exif",
     # Content Credentials (gleapp/provenance.py); "Not read" until a pass read the file
     "c2pa_credentials", "c2pa_ai", "c2pa_signer_stated", "c2pa_generator",
@@ -155,6 +155,7 @@ def export_csv(case: Case, dest: str | Path, where: str = "", *,
             d["recorded_times"] = _recorded(d)
             # a file joined from an app's ExoPlayer cache: where it came from, in words
             d["cache_info"] = exocache.describe(d)
+            d["inside_info"] = plistmedia.describe(d)
             # The file's own Project VIC values where a VIC import gave it some,
             # else those of the Project VIC hash-set record it matched, as text.
             vv = vicdetails.view(d)
@@ -182,7 +183,7 @@ def export_json(case: Case, dest: str | Path, where: str = "",
         # files.path is where the bytes sat on this machine; rel_path, orig_path and
         # file_path say where the file was within the evidence, and that is what leaves.
         "files": [{k: v for k, v in d.items() if k not in ("path", "_c2pa_entry")}
-                  for d in _rows(case, where)],
+                  | {"inside_info": plistmedia.describe(d)} for d in _rows(case, where)],
     }
     dest.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
     return dest
@@ -1194,8 +1195,16 @@ def _copy_full_size(case: Case, d: dict, media_dir: Path, *, want_video: bool,
                 local = stack.enter_context(archive.local_copy(case.root, rec, d))
             except archive.ArchiveUnavailable:
                 local = None
+        # a picture or video inside a property list: the copy is of that one
+        inside = None
+        if plistmedia.has_media(d):
+            with contextlib.suppress(OSError):
+                inside = stack.enter_context(
+                    plistmedia.opened(case.root, d, local or Path(d["path"])))
+                local = inside
         src = _view_source(case, d, local)
-        suffix = _copy_suffix(d, src, local) if src.is_file() else ""
+        suffix = (inside.suffix if inside is not None
+                  else _copy_suffix(d, src, local) if src.is_file() else "")
         original = ""
         if (want_video if is_video else want_image) and src.is_file():
             name = _media_name(d, suffix)
@@ -1294,8 +1303,16 @@ def _card_html(case: Case, d: dict, keys: list[str], thumb_root: Path,
             parts.append(f"<div class='f{' mono' if mono else ''}'>"
                          f"<span class='k'>{html.escape(lbl)}</span>"
                          f"<span class='v'>{shown}</span></div>")
+    inside = plistmedia.describe(d)
+    if inside:
+        # always, whatever fields were chosen: what the card shows is not the listed file
+        parts.append(f"<div class='f'><span class='k'>Property list</span>"
+                     f"<span class='v'>{html.escape(inside)}</span></div>")
     note = d.get("error") or ""
-    if "error" not in keys and note.startswith(
+    if "error" not in keys and (inside or note.startswith(plistmedia.PREFIX)) and note:
+        parts.append(f"<div class='f'><span class='k'>Picture</span>"
+                     f"<span class='v'>{html.escape(note)}</span></div>")
+    elif "error" not in keys and note.startswith(
             (imaging.NOT_DECODED, imaging.PARTLY_READ, imaging.DAMAGED_VIDEO,
              imaging.NOT_DRAWN, imaging.DAMAGED_EXIF, imaging.NOT_SHOWN)):
         why = (f"<span class='dinfo' title='{html.escape(imaging.MEMORY_NOTE, quote=True)}'>"
@@ -1314,9 +1331,11 @@ def _card_html(case: Case, d: dict, keys: list[str], thumb_root: Path,
                      f"<a href='{html.escape(full, quote=True)}' target='_blank' "
                      f"rel='noopener'>open the picture</a></span></div>")
     if original:
-        parts.append(f"<div class='f'><span class='k'>Original file</span><span class='v'>"
+        lbl, link = (("Inside it", "open what is inside") if plistmedia.has_media(d)
+                     else ("Original file", "open the original"))
+        parts.append(f"<div class='f'><span class='k'>{lbl}</span><span class='v'>"
                      f"<a href='{html.escape(original, quote=True)}' target='_blank' "
-                     f"rel='noopener'>open the original</a></span></div>")
+                     f"rel='noopener'>{link}</a></span></div>")
     # the locator map sits inside the metadata drop, not under the thumbnail,
     # so it only renders once the examiner opens that file's details. Clicking it
     # opens the embedded map (openImage only ever reads data-full, never

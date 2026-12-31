@@ -1578,6 +1578,7 @@ async function showMeta(id) {
     ["Items extracted", mem ? memText : ""],
     ["Also under", alsoAt],
     ["App cache", f.cache_desc || ""],
+    ["Property list", f.inside_desc || ""],
     ["Stored at", f.orig_path && f.path && f.path !== f.orig_path && f.path_exists ? f.path : ""],
     ["MIME", f.mime || ""],
     ["VIC MediaID", f.media_id ?? ""],

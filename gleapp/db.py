@@ -185,6 +185,9 @@ CREATE TABLE IF NOT EXISTS files (
     cache_info    TEXT,                   -- JSON: for a file joined from an app's ExoPlayer cache,
                                           -- the cache it came from, its key, and whether the join
                                           -- is complete. See gleapp/exocache.py.
+    inside_info   TEXT,                   -- JSON: for a property list with a picture or video inside
+                                          -- it, what was found: size, SHA-256, how many. The row
+                                          -- stays the list's own. See gleapp/plistmedia.py.
     exo_cache     INTEGER,                -- 1 when the row's name is one an ExoPlayer cache writes
                                           -- (a piece, its index, a .uid file), else 0. Decided in
                                           -- Python when the row is written, see exo_cache_flag();
@@ -518,7 +521,7 @@ class CaseDB:
             ("hashset_sources", "TEXT"), ("hashset_mask", "INTEGER"),
             ("grp_head", "INTEGER NOT NULL DEFAULT 1"), ("cache_info", "TEXT"),
             ("exo_cache", "INTEGER"), ("expanded", "INTEGER"),
-            ("content_unverified", "INTEGER"),
+            ("content_unverified", "INTEGER"), ("inside_info", "TEXT"),
         ):
             if col not in have:
                 self.conn.execute(f"ALTER TABLE files ADD COLUMN {col} {decl}")

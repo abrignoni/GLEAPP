@@ -28,7 +28,7 @@ from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 from werkzeug.exceptions import HTTPException
 
 from .. import (appconfig, archive, backup, basemaps, categories, docmedia, exocache, flags,
-               imaging, lava, leapphistory, provenance, regions, relink, report, savedset)
+               imaging, lava, leapphistory, plistmedia, provenance, regions, relink, report, savedset)
 from ..case import image_set_source, open_case, parse_source_spec
 from ..db import FILE_PATH_SQL, ORIGINS, TOOL_ACTOR
 from ..facematch import find_matching_faces
@@ -46,7 +46,7 @@ FIELDS = (
     "hashset_hit, hashset_cat, hashset_kind, hashset_sources, hashset_mask, "
     "stack_id, vstack_id, cluster_id, thumb, error, "
     "media_id, orig_name, orig_path, mime, vic_flags, alt_paths, recorded_times, origin, "
-    "content_unverified, cache_info"
+    "content_unverified, cache_info, inside_info"
 )
 
 # columns the details list-view may sort and filter on (must all be in FIELDS)
@@ -417,6 +417,8 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
         d["flags"] = [dict(r) for r in case.db.flags_for(d["id"])]
         # a file joined from an app's ExoPlayer cache, described for the details pane
         d["cache_desc"] = exocache.describe(d)
+        # a property list with a picture or video inside it, which is what is shown
+        d["inside_desc"] = plistmedia.describe(d)
         # a very large JPEG is decoded reduced; its thumbnail says that it was decoded
         if d["thumb"] and d["kind"] == "image":
             shown = imaging.shown_size(d["width"], d["height"])
@@ -1391,7 +1393,12 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
 
     def _display_path(r, local: Path) -> Path:
         """The file to actually show: the media unpacked from an LZC bundle
-        during processing, or the file itself."""
+        during processing, the one inside a property list, or the file itself."""
+        if plistmedia.has_media(r):
+            try:
+                return plistmedia.cached(C().root, r, local)
+            except OSError as exc:
+                abort(410, description=exc.strerror or type(exc).__name__)
         ex_dir = C().root / "extracted"
         if ex_dir.is_dir():
             hit = next(ex_dir.glob(f"{r['id']}.*"), None)
@@ -1636,6 +1643,7 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
                         f"COALESCE(NULLIF(orig_path, ''), {_rp})",
                         "alt_paths",            # the other storage views a file sat under
                         "cache_info",           # an app cache's key, often the URL it came from
+                        "json_extract(inside_info, '$.sha256')",    # the hash of what a property list holds
                         "camera", "notes", "mime", "source", "created_dt",
                         "reviewed_by", "hashset_hit", "error",
                         "md5", "sha1", "sha256", "phash")

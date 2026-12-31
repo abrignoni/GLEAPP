@@ -1,0 +1,334 @@
+"""A video or picture an app kept inside a binary property list.
+
+The entry stays the file in the evidence, with the list's name, path, size and hashes;
+what is drawn, played and put in a report comes from the inner file. Everything here is
+made up: the class name and keys are the ones the app writes, the media is generated.
+"""
+
+import hashlib
+import io
+import json
+import plistlib
+import struct
+import zipfile
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+from PIL import Image
+
+from gleapp import archive, lava, plistmedia, report
+from gleapp.case import Source, open_case
+from gleapp.pipeline import ingest_sources, process
+
+# pylint: disable=redefined-outer-name
+# plistlib puts its formats in the module at run time
+# pylint: disable=no-member
+
+
+def _sha(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def _video(path: Path, seed: int, size=(96, 72), frames=20) -> bytes:
+    rng = np.random.default_rng(seed)
+    vw = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, size)
+    if not vw.isOpened():
+        pytest.skip("no MPEG-4 encoder in this OpenCV")
+    base = rng.integers(0, 255, (9, 12, 3), dtype=np.uint8)
+    for i in range(frames):
+        big = cv2.resize(np.roll(base, i, axis=1), size, interpolation=cv2.INTER_NEAREST)
+        vw.write(big)
+    vw.release()
+    return path.read_bytes()
+
+
+def _jpeg(seed: int) -> bytes:
+    rng = np.random.default_rng(seed)
+    im = Image.fromarray(rng.integers(0, 255, (9, 12, 3), dtype=np.uint8)).resize((240, 180))
+    b = io.BytesIO()
+    im.save(b, "JPEG")
+    return b.getvalue()
+
+
+def _keyed(data: bytes, total: int | None = None, *, wrapped: bool = False) -> bytes:
+    """A keyed archive of one object, as the app writes it."""
+    root = {"DATA": plistlib.UID(2), "$class": plistlib.UID(3)}
+    if total is not None:
+        root["TOTAL_VIDEO_LENGTH"] = total
+    held = {"NS.data": data, "$class": plistlib.UID(4)} if wrapped else data
+    return plistlib.dumps({
+        "$archiver": "NSKeyedArchiver", "$version": 100000,
+        "$top": {"root": plistlib.UID(1)},
+        "$objects": ["$null", root, held,
+                     {"$classname": "FBVideoPrefetchedData",
+                      "$classes": ["FBVideoPrefetchedData", "NSObject"]},
+                     {"$classname": "NSMutableData", "$classes": ["NSMutableData"]}],
+    }, fmt=plistlib.FMT_BINARY)
+
+
+def _sound() -> bytes:
+    """An MP4 header whose only track is sound, and its data."""
+    def box(kind, body):
+        return struct.pack(">I4s", 8 + len(body), kind) + body
+    hdlr = box(b"hdlr", bytes(8) + b"soun" + bytes(13))
+    return (box(b"ftyp", b"mp41\0\0\0\0mp41") + box(b"moov", box(b"trak", box(b"mdia", hdlr)))
+            + box(b"mdat", bytes(500)))
+
+
+def _start(clip: bytes) -> bytes:
+    """The first bytes of a video, up to the end of a header that lists its track."""
+    at = clip.index(b"moov") - 4
+    return clip[:clip.index(b"ftyp") - 4 + struct.unpack(">I", clip[:4])[0]] \
+        + clip[at:at + struct.unpack(">I", clip[at:at + 4])[0]]
+
+
+STYP = struct.pack(">I4s", 24, b"styp") + b"msdh\0\0\0\0msdhmsix" + bytes(200)
+
+
+@pytest.fixture(scope="module")
+def media(tmp_path_factory):
+    d = tmp_path_factory.mktemp("media")
+    clip, other = _video(d / "a.mp4", 1), _video(d / "b.mp4", 2, frames=60)
+    assert len(other) > len(clip)
+    return {"clip": clip, "bigger": other, "jpg": _jpeg(3)}
+
+
+@pytest.fixture(scope="module")
+def files(media):
+    """Name in the evidence -> bytes."""
+    clip = media["clip"]
+    xml = plistlib.dumps({"DATA": clip}, fmt=plistlib.FMT_XML)
+    return {
+        "one.mp4": _keyed(clip, len(clip) * 3),
+        "wrapped.m4v": _keyed(clip + b"\0" * 9, wrapped=True),
+        "several.mp4": plistlib.dumps({"a": clip, "b": [media["bigger"], clip], "c": media["jpg"]},
+                                      fmt=plistlib.FMT_BINARY),
+        "picture.mp4": plistlib.dumps({"p": media["jpg"]}, fmt=plistlib.FMT_BINARY),
+        "picture.jpg": plistlib.dumps([media["jpg"], b"x"], fmt=plistlib.FMT_BINARY),
+        "sound.mp4": _keyed(_sound(), 9000),
+        "start.mp4": _keyed(_start(clip), len(clip)),
+        "piece.m4v": _keyed(STYP, len(STYP)),
+        "nothing.mp4": plistlib.dumps({"a": b"abc", "b": "text"}, fmt=plistlib.FMT_BINARY),
+        "damaged.mp4": _keyed(clip)[:-40],
+        "cut.mp4": _keyed(clip[:len(clip) // 2], len(clip)),
+        "xml.mp4": xml,
+        "plain.mp4": media["bigger"],
+        "plain.jpg": media["jpg"],
+        "settings.plist": plistlib.dumps({"p": media["jpg"]}, fmt=plistlib.FMT_BINARY),
+    }
+
+
+@pytest.fixture(scope="module", params=["folder", "zip"])
+def case(request, files, tmp_path_factory):
+    d = tmp_path_factory.mktemp(request.param)
+    if request.param == "folder":
+        src = Source("ev", str(d / "ev"), include_other=True)
+        (d / "ev").mkdir()
+        for n, b in files.items():
+            (d / "ev" / n).write_bytes(b)
+    else:
+        src = Source("ev", str(d / "ev.zip"), kind="archive", include_other=True)
+        with zipfile.ZipFile(d / "ev.zip", "w") as z:
+            for n, b in files.items():
+                z.writestr("app/" + n, b)
+    c = open_case(d / "case", create=True)
+    ingest_sources(c, [src])
+    process(c, workers=2, similar=False)
+    yield c
+    c.close()
+
+
+def _row(case, name):
+    return next(r for r in case.db.iter_files() if r["rel_path"].endswith(name)
+                and Path(r["rel_path"]).name == name)
+
+
+def _info(row):
+    return json.loads(row["inside_info"])
+
+
+def _left(case, sub):
+    d = case.root / sub
+    return sorted(p.name for p in d.iterdir()) if d.is_dir() else []
+
+
+def test_the_video_inside_is_drawn_and_the_entry_stays_the_list(case, files, media):
+    for name, data in (("one.mp4", media["clip"]), ("wrapped.m4v", media["clip"] + b"\0" * 9)):
+        r = _row(case, name)
+        assert (r["kind"], r["error"], r["width"], r["height"]) == ("video", None, 96, 72)
+        assert r["thumb"] and case.db.keyframes_for(r["id"])
+        assert r["sha256"] == _sha(files[name]) and r["size"] == len(files[name])
+        assert (_info(r)["sha256"], _info(r)["size"]) == (_sha(data), len(data))
+    assert _info(_row(case, "one.mp4"))["stated_length"] == len(media["clip"]) * 3
+    assert "stated_length" not in _info(_row(case, "wrapped.m4v"))
+
+
+def test_with_several_inside_the_largest_video_is_shown_and_the_number_given(case, media):
+    r = _row(case, "several.mp4")
+    # the clip that is there twice counts once
+    assert (_info(r)["sha256"], _info(r)["found"]) == (_sha(media["bigger"]), 3)
+    assert "It holds 3 different pictures, videos or sound tracks; the largest video is the one used." \
+        in plistmedia.describe(r)
+
+
+def test_a_picture_inside_is_drawn_whatever_the_name_says(case, files, media):
+    for name in ("picture.mp4", "picture.jpg"):
+        r = _row(case, name)
+        assert (r["kind"], r["error"], r["width"]) == ("image", None, 240)
+        assert r["thumb"] and r["sha256"] == _sha(files[name])
+        assert _info(r)["sha256"] == _sha(media["jpg"])
+
+
+def test_what_cannot_be_drawn_says_so_and_costs_only_itself(case, files):
+    for name, why in (("piece.m4v", plistmedia.PIECE), ("sound.mp4", plistmedia.SOUND),
+                      ("start.mp4", plistmedia.START), ("nothing.mp4", plistmedia.NOTHING),
+                      ("damaged.mp4", plistmedia.DAMAGED)):
+        r = _row(case, name)
+        assert (r["error"], r["thumb"], r["sha256"]) == (why, None, _sha(files[name]))
+    assert "a piece of a video inside it" in plistmedia.describe(_row(case, "piece.m4v"))
+    # a video cut short is reported by its own boxes, not as a property list
+    cut = _row(case, "cut.mp4")
+    assert _info(cut)["kind"] == "video" and cut["error"] and "Property" not in cut["error"]
+
+
+def test_other_files_are_left_alone(case):
+    for name in ("plain.mp4", "plain.jpg", "xml.mp4", "settings.plist"):
+        assert _row(case, name)["inside_info"] is None
+    assert _row(case, "plain.mp4")["thumb"] and _row(case, "plain.jpg")["thumb"]
+    assert _row(case, "settings.plist")["kind"] == "other"
+    assert "Property" not in _row(case, "xml.mp4")["error"]
+
+
+def test_no_copy_stays_and_no_path_leaks(case):
+    assert _left(case, archive.TMP_DIR) == []
+    assert not list(case.root.glob("extracted/*"))
+    for r in case.db.iter_files():
+        assert str(case.root) not in (r["error"] or "") + (r["inside_info"] or "")
+
+
+def test_the_viewer_gives_the_inner_file_and_the_hex_view_the_listed_one(case, files, media):
+    from gleapp.web.app import create_app       # looked up here: see conftest
+    client = create_app(str(case.root)).test_client()
+    for name, data, mime in (("one.mp4", media["clip"], "video/mp4"),
+                             ("sound.mp4", _sound(), "video/mp4"),
+                             ("picture.mp4", media["jpg"], "image/jpeg")):
+        fid = _row(case, name)["id"]
+        for _ in range(2):                                   # taken out, then from the cache
+            for url in (f"/media/{fid}", f"/view/{fid}"):
+                got = client.get(url)
+                assert (got.status_code, got.data, got.mimetype) == (200, data, mime)
+        hexed = client.get(f"/api/file/{fid}/hex?length=32").get_json()
+        assert bytes.fromhex(hexed["bytes"]) == files[name][:32]
+        assert hexed["size"] == len(files[name])
+        assert _sha(data) in client.get(f"/api/file/{fid}").get_json()["inside_desc"]
+    found = client.get(f"/api/files?q={_sha(media['bigger'])}").get_json()["files"]
+    assert {Path(f["rel_path"]).name for f in found} == {"several.mp4", "plain.mp4"}
+
+
+def test_the_reports_say_it_and_name_both_hashes(case, files, media, tmp_path):
+    page = report.export_html(case, tmp_path / "r.html", fields=["name", "sha256"],
+                              full_images=True, full_videos=True).read_text(encoding="utf-8")
+    one = page[page.index(f"id='file-{_row(case, 'one.mp4')['id']}'"):].split("</details>")[0]
+    assert "property list with a video inside it" in one
+    assert _sha(files["one.mp4"]) in one and _sha(media["clip"]) in one
+    assert plistmedia.PIECE in page and plistmedia.DAMAGED in page
+    copies = {_sha(p.read_bytes()) for p in tmp_path.rglob("*") if p.is_file()}
+    assert {_sha(media["clip"]), _sha(media["jpg"])} <= copies
+    assert _sha(files["one.mp4"]) not in copies
+    text = report.export_csv(case, tmp_path / "r.csv").read_text(encoding="utf-8")
+    assert "inside_info" in text.splitlines()[0] and _sha(media["clip"]) in text
+    assert _left(case, archive.TMP_DIR) == []
+
+
+def test_the_lava_report_holds_the_inner_file(case, media, files, tmp_path):
+    out = tmp_path / "lava"
+    lava.export_lava(case, out)
+    copies = {_sha(p.read_bytes()) for p in out.rglob("*") if p.is_file()}
+    assert _sha(media["clip"]) in copies and _sha(files["one.mp4"]) not in copies
+    assert _left(case, archive.TMP_DIR) == []
+
+
+def test_what_an_earlier_version_took_the_list_for_is_cleared(files, tmp_path):
+    (tmp_path / "ev").mkdir()
+    for name in ("sound.mp4", "nothing.mp4", "piece.m4v", "one.mp4"):
+        (tmp_path / "ev" / name).write_bytes(files[name])
+    c = open_case(tmp_path / "case", create=True)
+    try:
+        ingest_sources(c, [Source("ev", str(tmp_path / "ev"))])
+        c.db.conn.execute("UPDATE files SET width=7521, height=6490, duration=9, thumb='t.jpg', "
+                          "phash='00', faces=2, md5='m'")
+        for r in c.db.iter_files():
+            c.db.add_keyframe(r["id"], 0.0, "t.jpg", "00")
+        c.db.commit()
+        process(c, workers=1, force=True, screen=False, similar=False)
+        for r in c.db.iter_files():
+            drawn = r["rel_path"] == "one.mp4"
+            assert r["faces"] == 0 and (r["width"], r["thumb"] != "t.jpg") == (
+                96 if drawn else None, True)
+            assert bool(c.db.keyframes_for(r["id"])) == drawn
+            assert all(k["thumb"] != "t.jpg" for k in c.db.keyframes_for(r["id"]))
+    finally:
+        c.close()
+
+
+def test_a_case_from_an_earlier_version_gets_them_when_processed_again(files, tmp_path):
+    (tmp_path / "ev").mkdir()
+    (tmp_path / "ev" / "one.mp4").write_bytes(files["one.mp4"])
+    c = open_case(tmp_path / "case", create=True)
+    try:
+        ingest_sources(c, [Source("ev", str(tmp_path / "ev"))])
+        c.db.conn.execute("ALTER TABLE files DROP COLUMN inside_info")
+        c.db.conn.execute("UPDATE files SET md5='m', sha1='s', sha256='h', error='no video frames'")
+        c.db.commit()
+    finally:
+        c.close()
+    c = open_case(tmp_path / "case")
+    try:
+        process(c, workers=1, similar=False)
+        r = _row(c, "one.mp4")
+        assert r["thumb"] and r["error"] is None and r["inside_info"]
+        assert r["sha256"] == "h"                       # an imported hash is still kept
+    finally:
+        c.close()
+
+
+# ---- the reader alone ---------------------------------------------------
+
+def _read(tmp_path, raw):
+    p = tmp_path / "x.mp4"
+    p.write_bytes(raw)
+    return plistmedia.read(p)
+
+
+def test_a_list_that_refers_to_itself_or_to_one_object_many_times_ends(tmp_path):
+    # object 0 is an array holding itself; written by hand, plistlib will not
+    loop = b"bplist00" + b"\xa1\x00" + b"\x08" + bytes(6) + b"\x01\x01" + struct.pack(">QQQ", 1, 0, 10)
+    assert _read(tmp_path, loop).error == plistmedia.NOTHING
+    v = [b"abc"]
+    for _ in range(60):                                   # 2 ** 60 paths, 61 objects
+        v = [v, v]
+    assert _read(tmp_path, plistlib.dumps(v, fmt=plistlib.FMT_BINARY)).error == plistmedia.NOTHING
+
+
+def test_limits_for_size_depth_and_number(tmp_path, monkeypatch, media):
+    # arrays 5,000 deep, written by hand: each holds the next
+    n = 5000
+    body = b"".join(b"\xa1" + struct.pack(">H", i + 1) for i in range(n)) + b"\x09"
+    offs = b"".join(struct.pack(">H", 8 + 3 * i) for i in range(n + 1))
+    deep = (b"bplist00" + body + offs + bytes(6) + b"\x02\x02"
+            + struct.pack(">QQQ", n + 1, 0, 8 + len(body)))
+    assert _read(tmp_path, deep).error in (plistmedia.DAMAGED, plistmedia.NOTHING)
+    raw = plistlib.dumps({"a": list(range(50)), "v": media["clip"]}, fmt=plistlib.FMT_BINARY)
+    assert _read(tmp_path, raw).kind == "video"
+    monkeypatch.setattr(plistmedia, "MAX_VALUES", 10)
+    assert _read(tmp_path, plistlib.dumps(list(range(50)), fmt=plistlib.FMT_BINARY)
+                 ).error.endswith("in the part that was searched")
+    monkeypatch.setattr(plistmedia, "MAX_LIST_BYTES", 100)
+    assert _read(tmp_path, raw).error == plistmedia.TOO_LARGE
+
+
+@pytest.mark.parametrize("keep", [8, 9, 40, 200, 1000])
+def test_a_list_cut_anywhere_is_damaged_and_never_raises(tmp_path, media, keep):
+    assert _read(tmp_path, _keyed(media["clip"])[:keep]).error == plistmedia.DAMAGED
