@@ -60,7 +60,7 @@ def main(folder: str = "") -> int:
                                 text=True).stdout.strip())
     if sha256(place) == ours:
         print(place, "is ours already")
-        return 0
+        return subprocess.run([*LIBRARY, "hevc"], check=False).returncode
     # On macOS conda writes its folder into the file, so the package tells which one it is.
     if not (Path(sys.prefix, "conda-meta", theirs + ".json").is_file()
             if sys.platform == "darwin" else sha256(place) == theirs):
