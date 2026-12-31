@@ -195,10 +195,19 @@ def stack_visual(db: CaseDB, *, threshold: int = 6, progress=None) -> int:
     distinguishable (a stack whose members don't all share one MD5 is 'visual').
     ``vstack_id`` is set on every member (including files exact-stacked under a
     head).  Returns the number of visual stacks that merge >1 distinct image.
-    """
-    groups = _perceptual_groups(_rows_for_grouping(db), threshold, progress=progress)
 
-    updates: list[tuple[int | None, int]] = []
+    Videos are left out. A video has the pHash of one picture, so two clips of one
+    scene, or a video and a photo of it, look the same here, and a category given
+    to the tile of a stack goes to every file in it. Exact copies of a video still
+    stack, and ``cluster_near`` still lists videos that look alike.
+    """
+    videos = {r["id"]: r["vstack_id"] for r in db.conn.execute(
+        "SELECT id, vstack_id FROM files WHERE kind = 'video'")}
+    rows = [r for r in _rows_for_grouping(db) if r["id"] not in videos]
+    groups = _perceptual_groups(rows, threshold, progress=progress)
+
+    # a video an earlier version stacked is taken out again
+    updates: list[tuple[int | None, int]] = [(None, i) for i, v in videos.items() if v is not None]
     propagate: list[tuple[int, int]] = []
     n = 0
     for root, ids in groups.items():

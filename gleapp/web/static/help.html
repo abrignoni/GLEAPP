@@ -748,7 +748,7 @@ capture date, click the list view's <strong>Captured (EXIF)</strong> header.
 <table>
   <tr><th>Level</th><th>Meaning</th><th>How it's decided</th></tr>
   <tr><td>Exact stack</td><td>identical file</td><td>same SHA-256 (or MD5)</td></tr>
-  <tr><td>Visual stack</td><td>the same picture, re-saved / resized</td><td>perceptual hash within ~6 bits, cross-checked against dHash</td></tr>
+  <tr><td>Visual stack</td><td>the same picture, re-saved / resized</td><td>perceptual hash within ~6 bits, cross-checked against dHash; photos only, since one picture does not stand for a whole video</td></tr>
   <tr><td>Near-dup cluster</td><td>the same scene / subject: bursts, crops, edits, video frames</td><td>perceptual hash within a looser threshold, pHash <em>and</em> dHash must agree</td></tr>
 </table>
 <p>Near-uniform images (flat screenshots, gradients, dark frames) are excluded from
