@@ -16,6 +16,8 @@ from gleapp.case import Source, open_case
 from gleapp.pipeline import ingest_sources, process
 
 CUT = imaging.DAMAGED_PICTURE + "the file is cut short"
+ZEROS = imaging.DAMAGED_PICTURE + (
+    "the end of the file holds only zeros, so part of the picture may be missing.")
 KINDS = {
     "plain.jpg": {"format": "JPEG"},
     "progressive.jpg": {"format": "JPEG", "progressive": True},
@@ -107,6 +109,9 @@ def test_an_even_area_stored_as_zeros_is_no_damage(tmp_path):
     path = tmp_path / "a.jpg"
     path.write_bytes(whole)
     assert imaging.load_any(path).info[imaging.CUT_NOTE] == imaging.NO_END_MARK
+    # filled up with zeros, which cannot be told from those of the area
+    path.write_bytes(whole + bytes(4096))
+    assert imaging.load_any(path).info[imaging.CUT_NOTE] == ZEROS
     path.write_bytes(whole[:-200])
     assert imaging.load_any(path).info[imaging.CUT_NOTE].startswith(imaging.DAMAGED_PICTURE)
 
@@ -115,7 +120,7 @@ def test_a_picture_whose_end_is_empty_says_that(tmp_path):
     data = _picture(format="JPEG")
     half = len(data) // 2
     note = _note(tmp_path, "a.jpg", data[:half] + bytes(len(data) - half))
-    assert note.startswith(imaging.DAMAGED_PICTURE + "the end of the file holds only zeros")
+    assert note == ZEROS
 
 
 def test_a_png_with_an_error_in_its_data(tmp_path):

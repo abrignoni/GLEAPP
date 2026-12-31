@@ -1107,7 +1107,7 @@ def _watch(im: Image.Image) -> _Outcome | None:
 
 
 _CUT = "the file is cut short"
-_ZEROS = "the end of the file holds only zeros"
+_ZEROS = "the end of the file holds only zeros, so part of the picture may be missing"
 _NO_DATA = 64                      # so many zeros at the end; fewer can be the picture's own
 
 
@@ -1181,7 +1181,7 @@ def _jpeg_cut(src: str | Path, one_scan: bool) -> str:
     data = Path(src).read_bytes()
     kept = data.rstrip(b"\0")
     zeros = len(data) - len(kept) >= _NO_DATA
-    why = _ZEROS if zeros else _CUT
+    why = _ZEROS if zeros else _CUT          # an even area can be zeros too: no share then
     try:                                     # the file is in memory: errors are the decoder's
         every, ended = _scans_and_end(data)
         if ended:
@@ -1191,14 +1191,12 @@ def _jpeg_cut(src: str | Path, one_scan: bool) -> str:
             # An even area can be stored as zeros. Then all of them are needed; those a
             # file was filled up with are more than that.
             if _two_endings(data[:-_NO_DATA // 2])[0]:
-                whole, share = _two_endings(kept)
-        elif zeros:
-            share = _two_endings(kept)[1]
+                whole = _two_endings(kept)[0]
         if whole and every:
             return NO_END_MARK
     except (OSError, SyntaxError, ValueError, IndexError, KeyError):
         return _damage_text(why)
-    return _damage_text(why, share if one_scan and not whole else None)
+    return _damage_text(why, share if one_scan and not whole and not zeros else None)
 
 
 def _png_need(header: bytes) -> tuple[int, bool]:
