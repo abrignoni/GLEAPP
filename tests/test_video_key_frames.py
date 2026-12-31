@@ -144,8 +144,14 @@ def test_a_slanted_video_keeps_its_pictures(tmp_path, codec, degrees, size):
     data[at:at + 20] = struct.pack(">5i", c, s, 0, -s, c)
     path = _write(tmp_path, bytes(data))
     got = media.extract_video(path, tmp_path / "t", count=3)
-    assert len(got["frames"]) == 3 and got["frames"][0][2].size == size and got["error"] == ""
-    assert media.extract_keyframes(path, tmp_path / "t", count=1)[0][2].size == size
+    assert got["error"] == "" and [im.size for _t, _n, im in got["frames"]] == [size] * 3
+    for ts, _n, im in got["frames"]:
+        assert _second(im) == round(ts)
+        # the black square of the clip: lower left, and upper left after the quarter turn
+        y, x = np.argwhere(np.asarray(im.convert("L")) < 40).mean(axis=0)
+        assert x < im.width / 2 and (y < im.height / 2) == (size == (96, 128))
+    if codec == "h264":              # OpenCV need not have an HEVC decoder
+        assert media.extract_keyframes(path, tmp_path / "t", count=1)[0][2].size == size
 
 
 @BOTH
@@ -159,8 +165,10 @@ def test_a_mirrored_video_is_mirrored(tmp_path, codec, matrix, corner):
     a, b, c, d = (v << 16 for v in matrix)
     data[at:at + 20] = struct.pack(">5i", a, b, 0, c, d)
     path = _write(tmp_path, bytes(data))
-    for frames in (media.extract_video(path, tmp_path / "t", count=1)["frames"],
-                   media.extract_keyframes(path, tmp_path / "t", count=1)):
+    ways = [media.extract_video(path, tmp_path / "t", count=1)["frames"]]
+    if codec == "h264":           # OpenCV is not asked to decode HEVC, and need not be able to
+        ways.append(media.extract_keyframes(path, tmp_path / "t", count=1))
+    for frames in ways:
         im = frames[0][2]
         # the clip has a black square in its lower left corner
         y, x = np.argwhere(np.asarray(im.convert("L")) < 40).mean(axis=0)
