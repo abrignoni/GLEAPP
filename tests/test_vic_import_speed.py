@@ -6,8 +6,11 @@ the time spent reading a large file, and nothing was reported until every entry
 was registered: a 627 MB file showed "Scanning sources" for minutes."""
 from __future__ import annotations
 
+import itertools
 import json
 import sys
+import time
+import types
 import unicodedata
 from pathlib import Path
 
@@ -200,7 +203,7 @@ def test_a_video_with_a_video_extension_is_not_opened_for_lzc(tmp_path, monkeypa
 def test_a_video_found_by_sniffing_goes_to_the_batched_video_pass(tmp_path, monkeypatch):
     """A file registered as something else that turns out to be a video was
     decoded in a child process of its own, one per file. It now joins the
-    batched pass, 20 to a process, and still gets its key frames."""
+    batched pass, up to 20 to a process, and still gets its key frames."""
     import cv2
     import numpy as np
     from gleapp import media, pipeline
@@ -227,14 +230,72 @@ def test_a_video_found_by_sniffing_goes_to_the_batched_video_pass(tmp_path, monk
             mp4.rename(clip)
             ids.append(case.db.upsert_file(str(clip), kind="other"))
         case.db.commit()
-        stats = pipeline.process(case, similar=False, screen=False)
+        stats = pipeline.process(case, similar=False, screen=False, workers=2)
         rows = [case.db.get_file(i) for i in ids]
     finally:
         case.close()
-    assert batched == [3]
+    assert sorted(batched) == [1, 2]
     assert all(r["kind"] == "video" and r["thumb"] and r["sha256"] for r in rows)
     assert stats.processed == 3
 
+
+def _undecoded_videos(tmp_path, count):
+    """A case of ``count`` files with a video extension and nothing to decode."""
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    for i in range(count):
+        clip = tmp_path / f"clip{i}.mp4"
+        clip.write_bytes(b"clip %d" % i)
+        case.db.upsert_file(str(clip), kind="video")
+    case.db.commit()
+    return case
+
+
+@pytest.mark.parametrize("count, workers, sizes", [
+    (7, 4, [1, 2, 2, 2]),
+    (7, 1, [3, 4]),                       # two child processes at the least
+    (3, 8, [1, 1, 1]),
+    (85, 4, [5, 20, 20, 20, 20]),         # never more than 20 to one
+])
+def test_a_few_videos_are_shared_out_among_the_workers(
+        tmp_path, monkeypatch, count, workers, sizes):
+    """Seven videos went to one child process, so one worker did them all and the
+    progress stood at 0 until the last was done."""
+    from gleapp import media, pipeline
+    batched = []
+
+    def no_child(paths, *_a, **_kw):
+        batched.append(len(paths))
+        return {p: {"frames": [], "error": "not decoded here"} for p in paths}
+    monkeypatch.setattr(media, "extract_videos_batch", no_child)
+    case = _undecoded_videos(tmp_path, count)
+    try:
+        stats = pipeline.process(case, similar=False, screen=False, workers=workers)
+    finally:
+        case.close()
+    assert sorted(batched) == sizes
+    assert stats.errors == count
+
+
+@pytest.mark.parametrize("step, reported", [(1.0, [1, 2, 3]), (0.0, [3])])
+def test_progress_is_reported_by_time_as_well_as_by_count(
+        tmp_path, monkeypatch, step, reported):
+    """Every 25 files was the only report before the end, so slow files showed none."""
+    from gleapp import media, pipeline
+    ticks = itertools.count()
+    monkeypatch.setattr(pipeline, "time", types.SimpleNamespace(
+        time=time.time, monotonic=lambda: next(ticks) * step))
+    monkeypatch.setattr(media, "extract_videos_batch", lambda paths, *_a, **_kw: {
+        p: {"frames": [], "error": "not decoded here"} for p in paths})
+    seen = []
+    case = _undecoded_videos(tmp_path, 3)
+    try:
+        pipeline.process(case, similar=False, screen=False, workers=2,
+                         progress=lambda done, total: seen.append((done, total)),
+                         stage_cb=lambda _msg: seen.append(None))
+    finally:
+        case.close()
+    # up to the first stage after the files, which reports on a scale of its own
+    assert seen[:seen.index(None)] == [(n, 3) for n in reported]
 
 
 @pytest.mark.parametrize("cpus, default", [(24, 16), (12, 12), (2, 2), (None, 4)])

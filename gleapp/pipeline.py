@@ -794,7 +794,8 @@ def _process_videos(case: Case, vids, *, force, keyframes, screen, workers, writ
         return
 
     recs = archive.source_records(case)
-    batch = 20
+    # up to 20 to a child process, fewer when there are not enough to keep every worker busy
+    batch = min(20, -(-len(todo) // max(2, workers)))
     chunks = [todo[i:i + batch] for i in range(0, len(todo), batch)]
     lock = threading.Lock()
 
@@ -836,7 +837,7 @@ def _process_videos(case: Case, vids, *, force, keyframes, screen, workers, writ
                                "fields": {"error": f"source archive unavailable: {why}"
                                           [:300]}})
 
-    # each chunk is a child process decoding 20 videos; as many at once as the
+    # each chunk is a child process decoding up to 20 videos; as many at once as the
     # examiner chose workers (it used to stop at 4 whatever was chosen)
     with ThreadPoolExecutor(max_workers=max(2, workers)) as ex:
         list(ex.map(do_chunk, chunks))
@@ -914,6 +915,7 @@ def process(
     stats.discovered = len(rows)
     total = len(rows)
     done = [0]
+    told = [time.monotonic()]       # when the progress was last reported
 
     deferred: list[int] = []
     heic_drawn = False
@@ -958,7 +960,9 @@ def process(
         if res.get("faces_detected"):
             case.db.replace_faces(res["id"], res["faces_detected"])
         done[0] += 1
-        if done[0] % 25 == 0 or done[0] == total:
+        now = time.monotonic()
+        if done[0] % 25 == 0 or done[0] == total or now - told[0] >= 0.5:
+            told[0] = now
             case.db.commit()
             if progress:
                 progress(done[0], total)
