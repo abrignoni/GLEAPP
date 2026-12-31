@@ -12,6 +12,7 @@ import re
 import sys
 from pathlib import Path
 
+from PyInstaller.depend import bindepend
 from PyInstaller.utils.hooks import collect_all, collect_data_files
 
 ONEFILE = os.environ.get("GLEAPP_ONEFILE", "") == "1"   # set by build.py, never by editing
@@ -90,11 +91,30 @@ a = Analysis(
     excludes=["tkinter", "matplotlib", "pytest", "PyInstaller",
               # dev-only (it writes the HEIC test fixtures), and its wheels carry the
               # GPLv2 x265 encoder
-              "pillow_heif"],
+              "pillow_heif",
+              # typing in a terminal; GLEAPP does not use it, and it brings libreadline
+              "readline"],
     cipher=block_cipher,
     noarchive=False,
 )
-# Refuse to build if a GPL-licensed codec would be bundled.
+# On macOS PyInstaller's hook for NumPy takes along the libraries of every conda package
+# below it, Python's own included, so libreadline comes without the module. It is left out
+# where nothing in the build is linked to it; otherwise it stays and the check below stops.
+_READLINE = ("libreadline", "libhistory")
+
+
+def _is_readline(entry):
+    return Path(entry[0]).name.startswith(_READLINE)
+
+
+if sys.platform == "darwin" and not any(
+        Path(name).name.startswith(_READLINE)
+        for entry in a.binaries if entry[2] in ("BINARY", "EXTENSION") and not _is_readline(entry)
+        for name, _found in bindepend.get_imports(entry[1])):
+    a.binaries = [entry for entry in a.binaries if not _is_readline(entry)]
+    a.datas = [entry for entry in a.datas if not _is_readline(entry)]
+
+# Refuse to build if a GPL-licensed library would be bundled.
 #
 # The bundle also carries Apache-1.1 code (gleapp/vendor/impacket_ese.py), which the
 # FSF's licence list calls incompatible with the GPL over its acknowledgment and naming
@@ -105,7 +125,9 @@ a = Analysis(
 # the macOS opencv-python wheels vendor a Homebrew FFmpeg built --enable-gpl, carrying
 # x264, x265, xvid, rubberband, vidstab and frei0r. On macOS install OpenCV from
 # conda-forge with ffmpeg pinned to its lgpl build instead. See docs/MANUAL.md, 20.
-GPL_BINARIES = ("x264", "x265", "rubberband", "vidstab", "xvid", "frei0r")
+# Python's own readline module brings libreadline, on Linux and from conda-forge.
+GPL_BINARIES = ("x264", "x265", "rubberband", "vidstab", "xvid", "frei0r",
+                "readline", "libhistory")
 _gpl = sorted({Path(src).name for _dest, src, _kind in a.binaries
                if src and any(t in Path(src).name.lower() for t in GPL_BINARIES)})
 if _gpl:
