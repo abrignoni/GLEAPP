@@ -33,7 +33,11 @@ from __future__ import annotations
 import argparse
 import importlib.metadata as md
 import json
+import platform
+import shutil
+import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 # Installed so the build can run, never part of what it ships. Keeping this list
@@ -257,6 +261,41 @@ def conda_entries(files: list[str], prefix: Path | None = None) -> list[dict]:
     return entries
 
 
+def python_entry() -> dict:
+    """Python itself. On Windows its text also covers the libraries that come with it."""
+    places = [Path(sys.base_prefix, "LICENSE.txt"),
+              Path(sysconfig.get_path("stdlib"), "LICENSE.txt")]
+    texts = [("LICENSE.txt", text) for text in map(_read, places) if text]
+    return {"name": "Python", "version": platform.python_version(),
+            "declared": "PSF-2.0", "texts": texts[:1]}
+
+
+def system_entries(files: list[str]) -> list[dict]:
+    """One entry per Debian or Ubuntu package that one of the files belongs to.
+
+    PyInstaller takes Python's system libraries, OpenSSL and others, from the computer it
+    runs on. Their terms are in /usr/share/doc. Without dpkg there is nothing to look up.
+    """
+    if not shutil.which("dpkg-query"):
+        return []
+    out: dict[str, dict] = {}
+    for file in sorted({str(Path(f).resolve()) for f in files}):
+        if not file.startswith(("/lib/", "/usr/lib/")):
+            continue
+        # dpkg can know a file under /lib that the computer has under /usr/lib
+        for spelling in (file, file.removeprefix("/usr")):
+            said = subprocess.run(["dpkg-query", "-S", spelling], check=False,
+                                  capture_output=True, text=True).stdout
+            if said:
+                break
+        name = said.split(":")[0].split(",")[0] or Path(file).name
+        text = _read(Path("/usr/share/doc", name, "copyright"))
+        out[name] = {"name": name, "version": "(Debian or Ubuntu package)",
+                     "declared": "in the text below" if text else "",
+                     "texts": [("copyright", text)] if text else []}
+    return list(out.values())
+
+
 def gaps(entries: list[dict]) -> list[str]:
     """Distributions nothing is known about: no licence text and no declaration.
 
@@ -276,7 +315,10 @@ def build_notices(only: set[str] | None = None, root: Path | None = None,
     root = root or Path(__file__).resolve().parent.parent
     entries = installed_entries(only)
     known = {_norm(e["name"]) for e in entries}
-    entries += [e for e in conda_entries(files or []) if _norm(e["name"]) not in known]
+    more = conda_entries(files or [])
+    if files and not any(e["name"] in ("python", "libpython") for e in more):
+        more.append(python_entry())
+    entries += [e for e in more + system_entries(files or []) if _norm(e["name"]) not in known]
     entries.sort(key=lambda e: e["name"].lower())
     parts = [_HEADER]
 

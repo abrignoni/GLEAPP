@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import sys
 from email.message import Message
 from pathlib import Path
@@ -126,6 +127,20 @@ def test_the_conda_packages_of_the_bundled_files_are_listed_with_their_texts(tmp
         [str(prefix / "lib" / "libused.1.dylib"), str(prefix / "lib" / "libbare.1.dylib")], prefix)
     assert [(e["name"], e["declared"], e["texts"]) for e in entries] == [
         ("bare", "MIT", []), ("used", "MIT", [("doc/COPYING", "terms of use")])]
+
+
+def test_python_is_listed_with_its_text(only_fakes):
+    only_fakes([])
+    assert "PYTHON SOFTWARE FOUNDATION LICENSE" in dict(make_notices.python_entry()["texts"])["LICENSE.txt"]
+    text, unknown = make_notices.build_notices(only=set(), root=ROOT, files=[str(ROOT / "README.md")])
+    assert unknown == [] and "\nPython 3." in text
+
+
+@pytest.mark.skipif(not shutil.which("dpkg-query"), reason="needs a Debian or Ubuntu computer")
+def test_a_system_library_is_listed_with_the_text_of_its_package():
+    libc = next(Path("/usr/lib").glob("*-linux-gnu/libc.so.6"))
+    entry, = make_notices.system_entries([str(libc), str(ROOT / "README.md")])
+    assert entry["name"] == "libc6" and "Lesser" in entry["texts"][0][1]
 
 
 def test_build_only_packages_are_not_credited(only_fakes):
