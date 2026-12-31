@@ -23,7 +23,7 @@ from pathlib import Path
 
 import heicreader
 import numpy as np
-from PIL import (ExifTags, Image, ImageDraw, ImageFile, ImageOps, JpegImagePlugin,
+from PIL import (ExifTags, Image, ImageChops, ImageDraw, ImageFile, ImageOps, JpegImagePlugin,
                  PngImagePlugin)
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
@@ -251,6 +251,9 @@ def turn(src: str | Path):
 NOT_DECODED = "Not decoded: the computer that processed it had no HEVC decoder."
 # How the error of a photo that was only partly read starts. It has a thumbnail.
 PARTLY_READ = "Damaged photo: "
+# The same for a JPEG or PNG
+DAMAGED_PICTURE = "Damaged picture: "
+CUT_NOTE = "gleapp cut"            # the key in Image.info that carries it
 # The same for a video that is cut short. It can have pictures, and none when a text follows.
 DAMAGED_VIDEO = "Damaged video: "
 # Key frames the decoder refused. It does not say whether they are damaged or not supported.
@@ -1016,6 +1019,11 @@ def _decode_cgbi_png(src: str | Path) -> Image.Image:
         rawpix += dec.decompress(stream)
         rawpix += dec.flush()
         stream = dec.unused_data
+    need, _ = _png_need(struct.pack(">IIBBBBB", width, height, depth, color, 0, 0, interlace))
+    note = ""
+    if len(rawpix) < need:                       # what is missing stays empty
+        note = _damage_text(_CUT, None if interlace else len(rawpix) / need)
+        rawpix += bytes(need - len(rawpix))
     rawpix = bytes(rawpix)
 
     if interlace == 0:
@@ -1041,8 +1049,186 @@ def _decode_cgbi_png(src: str | Path) -> Image.Image:
             c = px[:, :, ch].astype(np.uint16)
             c[nz] = np.minimum(255, (c[nz] * 255 + alpha[nz] // 2) // alpha[nz])
             px[:, :, ch] = c.astype(np.uint8)
-        return Image.fromarray(px, "RGBA")
-    return Image.fromarray(px, "RGB")
+    im = Image.fromarray(px, "RGBA" if channels == 4 else "RGB")
+    if note:
+        im.info[CUT_NOTE] = note
+    return im
+
+
+# ---- a JPEG or PNG that is cut short or damaged --------------------------
+#
+# Pillow draws what is there and says nothing. Its decoder does know whether it finished,
+# so only a picture that it did not finish is looked at again. A missing end mark alone
+# is no damage: programs leave it out of whole pictures.
+
+class _Outcome:
+    """How the decoder ended: finished, stopped at an error, or neither."""
+    finished = failed = False
+
+
+class _WatchedDecoder:
+    """One of Pillow's own decoders, writing to the ``_Outcome`` among its arguments."""
+
+    def __init__(self, name: str, mode: str, *args):
+        self._outcome = next(a for a in args if isinstance(a, _Outcome))
+        self._decoder = Image._getdecoder(        # pylint: disable=protected-access
+            mode, name, tuple(a for a in args if a is not self._outcome))
+
+    def decode(self, data):
+        used, code = self._decoder.decode(data)
+        if used < 0:
+            self._outcome.failed = code < 0
+            self._outcome.finished = code >= 0
+        return used, code
+
+    def __getattr__(self, name):
+        return getattr(self._decoder, name)
+
+
+for _name in ("jpeg", "zip"):
+    Image.register_decoder(f"gleapp {_name}", functools.partial(_WatchedDecoder, _name))
+
+
+def _watch(im: Image.Image) -> _Outcome | None:
+    """Have the decoder of an opened JPEG or PNG say how it ended."""
+    if im.format not in ("JPEG", "MPO", "PNG") or len(im.tile) != 1:
+        return None
+    tile, outcome = im.tile[0], _Outcome()
+    if tile[0] not in ("jpeg", "zip"):
+        return None
+    name = f"gleapp {tile[0]}"
+    im.tile = [tile._replace(codec_name=name) if hasattr(tile, "_replace")
+               else (name, *tile[1:])]
+    im.decoderconfig = (*im.decoderconfig, outcome)
+    return outcome
+
+
+_CUT = "the file is cut short"
+_ZEROS = "the end of the file holds only zeros"
+_NO_DATA = 64                      # so many zeros at the end; fewer can be the picture's own
+
+
+def _damage_text(why: str, share: float | None = None) -> str:
+    """``share`` is the part of the picture that is there, when that is known."""
+    if share is None:
+        return f"{DAMAGED_PICTURE}{why}."
+    much = "less than 1%" if share < 0.01 else f"about {min(int(share * 100), 99)}%"
+    return f"{DAMAGED_PICTURE}{why}, {much} of the picture is in it."
+
+
+# Starts with the byte that makes an FF before it picture data; holds no FF itself
+_OTHER_END = bytes(1) + bytes(i * 73 % 251 for i in range(1, 4096)) + b"\xff\xd9"
+
+
+# two decodes of a picture above this are made at an eighth, for the memory they take
+_WHOLE_TWICE = 25_000_000
+
+
+def _jpeg_cut(src: str | Path, one_scan: bool) -> str:
+    """The note of a JPEG without its end mark, or "" when the whole picture is there.
+
+    It is decoded twice, with two different endings put behind it. A whole picture comes
+    out the same, because its decoder never gets to them. One cut exactly between two
+    scans is not noticed, nor is a large one that lacks only fine detail."""
+    data = Path(src).read_bytes()
+    why, kept = _CUT, data.rstrip(b"\0")
+    if len(data) - len(kept) >= _NO_DATA:
+        why, data = _ZEROS, kept
+    if data.endswith(b"\xff\xd9"):
+        return ""
+    drawn = []
+    for end in (b"\xff\xd9", _OTHER_END):
+        im = JpegImagePlugin.JpegImageFile(io.BytesIO(data + end))
+        if im.width * im.height > _WHOLE_TWICE:
+            im.draft(None, (max(im.width // _EIGHTH, 1), max(im.height // _EIGHTH, 1)))
+        im.load()
+        drawn.append(im)
+    differs = ImageChops.difference(drawn[0], drawn[1]).getbbox()
+    if not differs:
+        return ""
+    return _damage_text(why, differs[1] / drawn[0].height if one_scan else None)
+
+
+def _png_need(header: bytes) -> tuple[int, bool]:
+    """How many bytes the lines of a PNG take unpacked, and whether it is interlaced."""
+    width, height, depth, color, _c, _f, interlaced = struct.unpack(">IIBBBBB", header)
+    bits = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color] * depth
+    need = 0
+    for x0, y0, dx, dy in _ADAM7 if interlaced else [(0, 0, 1, 1)]:
+        across, down = -((x0 - width) // dx), -((y0 - height) // dy)
+        if across > 0 and down > 0:
+            need += down * (1 + (across * bits + 7) // 8)
+    return need, bool(interlaced)
+
+
+def _png_cut(src: str | Path) -> str:
+    """The note of a PNG its decoder did not finish, or "" when every line is there."""
+    got = 0
+    inflate = zlib.decompressobj()
+
+    def unpack(piece: bytes) -> None:
+        nonlocal got
+        while piece:
+            got += len(inflate.decompress(piece, 1 << 20))
+            piece = inflate.unconsumed_tail
+
+    with open(src, "rb") as fh:
+        size = os.fstat(fh.fileno()).st_size
+        fh.seek(len(_PNG_SIG) + 8)
+        need, interlaced = _png_need(fh.read(13))
+        fh.seek(4, 1)
+        started = False
+        why = "part of its data is missing"
+        while head := fh.read(8):
+            length, kind = int.from_bytes(head[:4], "big"), head[4:]
+            started = started or kind == b"IDAT"
+            if len(head) < 8 or fh.tell() + length > size:
+                why = _CUT
+            if kind != b"IDAT":
+                if started:                      # the picture data is over
+                    if got < need and kind == bytes(4):
+                        return _damage_text(_ZEROS)
+                    break
+                fh.seek(length + 4, 1)
+                continue
+            while length > 0 and (piece := fh.read(min(length, 4096))):
+                length -= len(piece)
+                try:
+                    unpack(piece)
+                except zlib.error:
+                    return _damage_text("its data has an error, so part of it can be wrong")
+            fh.seek(4, 1)
+        else:
+            why = _CUT
+    return "" if got >= need else _damage_text(why, None if interlaced else got / need)
+
+
+def _ends_in_zeros(src: str | Path) -> bool:
+    with open(src, "rb") as fh:
+        fh.seek(-min(_NO_DATA, fh.seek(0, 2)), 2)
+        return not any(fh.read())
+
+
+def _cut_note(src: str | Path, im: Image.Image, outcome: _Outcome | None) -> str:
+    """What is missing from a decoded JPEG or PNG, for the error column, or ""."""
+    if outcome is None:
+        return ""
+    try:
+        # Pillow sets _ended when it had to add the end mark. A decoder can also draw the
+        # rest of a JPEG out of zeros and finish.
+        if outcome.finished and not hasattr(im, "_ended") and (
+                im.format == "PNG" or not _ends_in_zeros(src)):
+            return ""
+        if im.format == "PNG":
+            return _png_cut(src)
+        if not outcome.failed:
+            with open(src, "rb") as fh:
+                one_scan = not _in_scans(fh)
+            return _jpeg_cut(src, one_scan)
+    # pylint: disable-next=broad-exception-caught
+    except Exception:  # noqa: BLE001 - the picture is drawn; this only describes it
+        pass
+    return _damage_text("only part of it could be read")
 
 
 _TURNS = {2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180,
@@ -1094,7 +1280,10 @@ def load_any(src: str | Path, name: str | None = None) -> Image.Image:
             pass                                # fall through to the normal path
     try:
         im = open_image(src)
+        outcome = None if is_cgbi_png(src) else _watch(im)
         im.load()
+        if note := _cut_note(src, im, outcome):
+            im.info[CUT_NOTE] = note
         return upright(im)
     except Exception:
         ktx = _decode_ktx1(src, name)

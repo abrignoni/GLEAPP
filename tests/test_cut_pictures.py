@@ -1,0 +1,126 @@
+"""A JPEG or PNG that is cut short or damaged is shown as far as it can be read, and its
+row and the reports say so (gleapp/imaging.py). Every picture is made here."""
+
+from __future__ import annotations
+
+import io
+import struct
+import zlib
+
+import pytest
+from PIL import Image
+
+from gleapp import imaging, report
+from gleapp.case import Source, open_case
+from gleapp.pipeline import ingest_sources, process
+
+CUT = imaging.DAMAGED_PICTURE + "the file is cut short"
+KINDS = {
+    "plain.jpg": {"format": "JPEG"},
+    "progressive.jpg": {"format": "JPEG", "progressive": True},
+    "restarts.jpg": {"format": "JPEG", "restart_marker_rows": 1},
+    "plain.png": {"format": "PNG"},
+}
+
+
+def _picture(**how) -> bytes:
+    """Colors that change everywhere, so that every part of the file is picture data."""
+    im = Image.effect_noise((400, 304), 90).convert("RGB")
+    im.paste((200, 30, 30), (0, 0, 60, 60))
+    out = io.BytesIO()
+    im.save(out, **how)
+    return out.getvalue()
+
+
+def _note(tmp_path, name: str, data: bytes) -> str | None:
+    path = tmp_path / name
+    path.write_bytes(data)
+    im = imaging.load_any(path)
+    assert im.size == (400, 304)
+    return im.info.get(imaging.CUT_NOTE)
+
+
+@pytest.mark.parametrize("name", KINDS)
+def test_a_picture_that_ends_early_has_a_note(tmp_path, name):
+    data = _picture(**KINDS[name])
+    note = _note(tmp_path, name, data[:len(data) // 2])
+    assert note.startswith(CUT)
+    if name != "progressive.jpg":            # its scans each cover the whole picture
+        assert 40 <= int(note.split("about ")[1].split("%")[0]) <= 50, note
+    assert _note(tmp_path, name, data[:len(data) * 98 // 100]).startswith(CUT)
+
+
+@pytest.mark.parametrize("name", KINDS)
+def test_a_whole_picture_has_no_note(tmp_path, name):
+    data = _picture(**KINDS[name])
+    end = 12 if name.endswith(".png") else 2
+    assert data[-end:] in (b"\xff\xd9", b"\0\0\0\0IEND\xaeB`\x82")
+    for what, whole in {"as saved": data, "no end mark": data[:-end],
+                        "more behind it": data + bytes(500) + b"more",
+                        "zeros for an end mark": data[:-end] + bytes(5000)}.items():
+        assert _note(tmp_path, name, whole) is None, what
+
+
+def test_a_picture_whose_end_is_empty_says_that(tmp_path):
+    data = _picture(format="JPEG")
+    half = len(data) // 2
+    note = _note(tmp_path, "a.jpg", data[:half] + bytes(len(data) - half))
+    assert note.startswith(imaging.DAMAGED_PICTURE + "the end of the file holds only zeros")
+
+
+def test_a_png_with_an_error_in_its_data(tmp_path):
+    data = bytearray(_picture(format="PNG"))
+    half = len(data) // 2
+    data[half:half + 60] = bytes(b ^ 0x5A for b in data[half:half + 60])
+    note = _note(tmp_path, "a.png", bytes(data))
+    assert note == imaging.DAMAGED_PICTURE + "its data has an error, so part of it can be wrong."
+
+
+@pytest.mark.parametrize("mode", ["1", "L", "P", "RGBA", "I;16"])
+def test_the_lines_of_every_kind_of_png_are_counted(tmp_path, mode):
+    im = Image.new(mode, (61, 40))
+    path = tmp_path / "a.png"
+    im.save(path)
+    assert imaging._png_cut(path) == ""  # pylint: disable=protected-access
+
+
+@pytest.mark.parametrize("keep, much", [(1.0, None), (0.5, "about 50%"), (0.0, "less than 1%")])
+def test_a_cut_png_made_for_the_iphone(tmp_path, keep, much):
+    lines = zlib.compressobj(0, wbits=-15)
+    raw = b"".join(b"\0" + bytes((10, 20, 200)) * 40 for _ in range(40))
+    packed = lines.compress(raw[:int(len(raw) * keep)]) + lines.flush()
+    path = tmp_path / "a.png"
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"".join(
+        len(body).to_bytes(4, "big") + kind + body + bytes(4) for kind, body in (
+            (b"CgBI", bytes(4)), (b"IHDR", struct.pack(">IIBBBBB", 40, 40, 8, 2, 0, 0, 0)),
+            (b"IDAT", packed), (b"IEND", b""))))
+    im = imaging.load_any(path)
+    assert im.info.get(imaging.CUT_NOTE) == (much and f"{CUT}, {much} of the picture is in it.")
+    assert im.getpixel((5, 5)) == ((200, 20, 10) if keep else (0, 0, 0))
+
+
+def test_a_large_picture_is_compared_at_an_eighth(tmp_path, monkeypatch):
+    monkeypatch.setattr(imaging, "_WHOLE_TWICE", 1000)
+    data = _picture(format="JPEG")
+    assert _note(tmp_path, "a.jpg", data[:len(data) // 2]).startswith(CUT)
+    assert _note(tmp_path, "a.jpg", data[:-2]) is None
+
+
+def test_the_case_and_the_reports_say_it(tmp_path):
+    ev = tmp_path / "ev"
+    ev.mkdir()
+    data = _picture(format="JPEG")
+    (ev / "a.jpg").write_bytes(data[:len(data) // 2])
+    case = open_case(tmp_path / "case", create=True, examiner="t")
+    ingest_sources(case, [Source(name="ev", path=str(ev), include_other=True)])
+    process(case, workers=1)
+    [row] = case.db.iter_files()
+    assert row["error"].startswith(CUT) and row["thumb"] and row["phash"] and row["md5"]
+    assert (ev / "a.jpg").read_bytes() == data[:len(data) // 2]
+    page = report.export_html(case, tmp_path / "r.html", full_images=False, maps=False)
+    assert row["error"] in page.read_text(encoding="utf-8")
+    case.close()
+
+    from gleapp.web import app as appmod
+    ctx = appmod.create_app(case.root).test_client().get("/api/context").get_json()
+    assert ctx["retryable"] == 0 and ctx["errors"] == 1, "noted, not a failed file"

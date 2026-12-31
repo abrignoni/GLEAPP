@@ -1429,6 +1429,7 @@ metadata:</p>
   <tr><td><em>Damaged video: the file is cut short, about 371 of 743 frames are in it.</em></td><td>The MP4 or MOV file ends before its own index does. The pictures come from the part that is there.</td></tr>
   <tr><td><em>Key frames not drawn: 1 of 6. ...</em></td><td>The decoder of the computer could not read that many of the pictures it was asked for: they are damaged, or of a kind it does not support. If none could be drawn, another computer may be able to. A decoder does not notice all damage, so a picture that looks garbled may have no such note.</td></tr>
   <tr><td><em>Damaged photo: 40 of 48 parts could be read. The missing parts are striped.</em></td><td>Part of a HEIC is damaged or missing. The thumbnail shows what could be read, with gray stripes over the rest. It is left out of visual stacks and near-duplicate clusters.</td></tr>
+  <tr><td><em>Damaged picture: the file is cut short, about 48% of the picture is in it.</em></td><td>Part of a JPEG or PNG is missing or damaged: the file ends early, its end holds only zeros, or its data has an error. The part that is there is shown, and the rest is empty or wrong. A file that only lacks its end mark is whole and has no such note. Not all damage is noticed: changed data in the middle of a JPEG, for example, has no note.</td></tr>
   <tr><td><em>Audio-frame fragment</em> / <em>gzip-compressed web-cache data</em></td><td>Not an image or video at all, despite the extension.</td></tr>
 </table>
 <p>A video that holds both its MP4 header (<code>moov</code>) and its media data
