@@ -13,6 +13,7 @@ import json
 import plistlib
 import sqlite3
 import struct
+import time
 import zipfile
 from pathlib import Path
 
@@ -422,6 +423,43 @@ def test_a_list_hits_the_file_inside_and_says_so(one, tmp_path, files, media, al
         assert _row(one, n)[algo] == h(files[n])              # the row's own stay the list's
     assert _hits(one, "plain.jpg") == [("inner", algo, None)]  # an ordinary file as before
     assert _row(one, "one.mp4")["category"] == 2
+
+
+@pytest.mark.parametrize("when", ["before processing", "re-check"])
+def test_a_known_file_inside_is_found_when_nothing_can_be_drawn(tmp_path, files, media, when):
+    inner = {"sound.mp4": _sound(), "start.mp4": _start(media["clip"]), "piece.m4v": STYP}
+    ev = tmp_path / "ev"
+    ev.mkdir()
+    for n in inner:
+        (ev / n).write_bytes(files[n])
+    c = open_case(tmp_path / "case", create=True)
+    try:
+        ingest_sources(c, [Source("ev", str(ev), include_other=True)])
+        if when == "re-check":
+            process(c, workers=1, similar=False)
+            assert not any(_hits(c, n) for n in inner)
+        for algo in ("md5", "sha1", "sha256"):
+            _set(c, tmp_path, algo, [hashlib.new(algo, b).hexdigest() + ",1"
+                                     for b in inner.values()])
+        if when == "re-check":
+            from gleapp.web.app import create_app       # looked up here: see conftest
+            client = create_app(str(c.root)).test_client()
+            assert client.post("/api/rehash").status_code == 200
+            for _ in range(600):
+                job = client.get("/api/job").get_json()
+                if not job["running"]:
+                    break
+                time.sleep(0.05)
+            assert (job["running"], job["stage"]) == (False, "done")
+        else:
+            process(c, workers=1, similar=False)
+        for n in inner:
+            row = _row(c, n)
+            assert row["error"] and not row["thumb"]
+            assert set(_hits(c, n)) == {(a, a, "inside") for a in ("md5", "sha1", "sha256")}
+            assert (row["category"], row["md5"]) == (1, hashlib.md5(files[n]).hexdigest())
+    finally:
+        c.close()
 
 
 def test_a_set_with_both_files_and_a_set_that_is_removed(one, tmp_path, files, media):
