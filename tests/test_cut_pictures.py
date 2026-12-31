@@ -9,6 +9,7 @@ import zlib
 
 import pytest
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 
 from gleapp import imaging, report
 from gleapp.case import Source, open_case
@@ -74,6 +75,38 @@ def test_a_png_with_an_error_in_its_data(tmp_path):
     data[half:half + 60] = bytes(b ^ 0x5A for b in data[half:half + 60])
     note = _note(tmp_path, "a.png", bytes(data))
     assert note == imaging.DAMAGED_PICTURE + "its data has an error, so part of it can be wrong."
+
+
+def test_a_png_line_its_decoder_refuses(tmp_path):
+    """Every line is there and the checksums are right, and one names no known filter."""
+    im = Image.effect_noise((400, 304), 90)
+    raw = b"".join(bytes([9 * (y == 150)]) + im.crop((0, y, 400, y + 1)).tobytes()
+                   for y in range(304))
+    data = b"\x89PNG\r\n\x1a\n"
+    for kind, body in ((b"IHDR", struct.pack(">IIBBBBB", 400, 304, 8, 0, 0, 0, 0)),
+                       (b"IDAT", zlib.compress(raw)), (b"IEND", b"")):
+        data += len(body).to_bytes(4, "big") + kind + body
+        data += zlib.crc32(kind + body).to_bytes(4, "big")
+    assert _note(tmp_path, "a.png", data) == (
+        imaging.DAMAGED_PICTURE + "only part of it could be read.")
+
+
+def test_the_text_of_a_png_is_not_taken_for_a_note(tmp_path):
+    info = PngInfo()
+    info.add_text("gleapp cut", "Damaged picture: no")
+    assert _note(tmp_path, "a.png", _picture(format="PNG", pnginfo=info)) is None
+
+
+@pytest.mark.parametrize("failing", ["_ends_in_zeros", "_jpeg_cut"])
+def test_a_file_that_can_no_longer_be_read_is_not_called_damaged(
+        tmp_path, monkeypatch, failing):
+    def gone(*_args):
+        raise PermissionError("the drive is gone")
+    monkeypatch.setattr(imaging, failing, gone)
+    data = _picture(format="JPEG")
+    if failing == "_jpeg_cut":
+        data = data[:-2] + bytes(100)
+    assert _note(tmp_path, "a.jpg", data) == imaging.NOT_CHECKED + "PermissionError."
 
 
 @pytest.mark.parametrize("mode", ["1", "L", "P", "RGBA", "I;16"])

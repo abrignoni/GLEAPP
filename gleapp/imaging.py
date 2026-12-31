@@ -253,7 +253,8 @@ NOT_DECODED = "Not decoded: the computer that processed it had no HEVC decoder."
 PARTLY_READ = "Damaged photo: "
 # The same for a JPEG or PNG
 DAMAGED_PICTURE = "Damaged picture: "
-CUT_NOTE = "gleapp cut"            # the key in Image.info that carries it
+CUT_NOTE = ("gleapp", "cut")       # the key in Image.info; the texts of a PNG have a str
+NOT_CHECKED = "Not checked whether the whole picture is there: "
 # The same for a video that is cut short. It can have pictures, and none when a text follows.
 DAMAGED_VIDEO = "Damaged video: "
 # Key frames the decoder refused. It does not say whether they are damaged or not supported.
@@ -1137,12 +1138,15 @@ def _jpeg_cut(src: str | Path, one_scan: bool) -> str:
     if data.endswith(b"\xff\xd9"):
         return ""
     drawn = []
-    for end in (b"\xff\xd9", _OTHER_END):
-        im = JpegImagePlugin.JpegImageFile(io.BytesIO(data + end))
-        if im.width * im.height > _WHOLE_TWICE:
-            im.draft(None, (max(im.width // _EIGHTH, 1), max(im.height // _EIGHTH, 1)))
-        im.load()
-        drawn.append(im)
+    try:
+        for end in (b"\xff\xd9", _OTHER_END):
+            im = JpegImagePlugin.JpegImageFile(io.BytesIO(data + end))
+            if im.width * im.height > _WHOLE_TWICE:
+                im.draft(None, (max(im.width // _EIGHTH, 1), max(im.height // _EIGHTH, 1)))
+            im.load()
+            drawn.append(im)
+    except (OSError, SyntaxError, ValueError):      # of the decoder: the file is in memory
+        return _damage_text(why)
     differs = ImageChops.difference(drawn[0], drawn[1]).getbbox()
     if not differs:
         return ""
@@ -1219,16 +1223,20 @@ def _cut_note(src: str | Path, im: Image.Image, outcome: _Outcome | None) -> str
         if outcome.finished and not hasattr(im, "_ended") and (
                 im.format == "PNG" or not _ends_in_zeros(src)):
             return ""
+        note = ""
         if im.format == "PNG":
-            return _png_cut(src)
-        if not outcome.failed:
+            note = _png_cut(src)
+        elif not outcome.failed:
             with open(src, "rb") as fh:
                 one_scan = not _in_scans(fh)
-            return _jpeg_cut(src, one_scan)
+            note = _jpeg_cut(src, one_scan)
     # pylint: disable-next=broad-exception-caught
-    except Exception:  # noqa: BLE001 - the picture is drawn; this only describes it
-        pass
-    return _damage_text("only part of it could be read")
+    except Exception as exc:  # noqa: BLE001 - the picture is drawn; this only describes it
+        # a drive that stopped answering, say, which is no damage of the picture
+        if not outcome.failed:
+            return f"{NOT_CHECKED}{type(exc).__name__}."
+        note = ""
+    return note or (_damage_text("only part of it could be read") if outcome.failed else "")
 
 
 _TURNS = {2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180,
