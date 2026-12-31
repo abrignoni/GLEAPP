@@ -1258,6 +1258,8 @@ def _artifact_similar(writer: "_Writer", rows: list[dict],
             "Two files are grouped when their pHashes are within a set distance "
             "and, where both files have a dHash, their dHashes are within a slightly "
             "wider one; a file with no dHash is grouped on its pHash alone. "
+            "Videos are not grouped here; a case last grouped by GLEAPP 2026.5.10 or earlier "
+            "can still hold groups with videos, compared by one picture each. "
             "Membership is therefore an assessment made by this tool and not byte "
             "equality: members may differ in resolution, compression, crop or edits, "
             "and the Distinct MD5s column says how many different files a group "

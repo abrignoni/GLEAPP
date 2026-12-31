@@ -2234,6 +2234,28 @@ def test_projectvic_export_roundtrip(tmp_path, evidence):
         c.close()
 
 
+def test_videos_are_left_out_of_visual_stacks(tmp_path):
+    """A video has the hash of one picture: another clip of the same scene, or a photo of
+    it, is not a copy, and a category given to the tile of a stack goes to all of it."""
+    c = open_case(tmp_path / "v", create=True, examiner="t")
+    try:
+        ph, dh = "e25cb8630e78b327", "004026d1d12e4000"
+        add = c.db.conn.execute
+        for i, (kind, md5, dhash) in enumerate([
+                ("image", "a", dh), ("image", "b", dh), ("video", "c", None),
+                ("video", "d", None), ("video", "d", None)], 1):
+            add("INSERT INTO files(id, path, kind, md5, phash, dhash, vstack_id) "
+                "VALUES(?,?,?,?,?,?,1)", (i, f"/f/{i}", kind, md5, ph, dhash))
+        dedupe.stack_exact(c.db)
+        assert dedupe.stack_visual(c.db) == 1
+        got = [tuple(r) for r in add("SELECT stack_id, vstack_id FROM files ORDER BY id")]
+        assert got == [(1, 1), (2, 1), (3, None), (4, None), (4, None)]
+        dedupe.cluster_near(c.db)
+        assert {r[0] for r in add("SELECT cluster_id FROM files")} == {1}
+    finally:
+        c.close()
+
+
 def test_lsh_clustering_scales(tmp_path):
     """cluster_near must not be O(n^2) on a few thousand rows."""
     import time as _t

@@ -827,7 +827,7 @@ Three levels of grouping, strongest to loosest:
 | Level | Meaning | How it's decided |
 |---|---|---|
 | Exact stack | identical file | same SHA-256 (or MD5) |
-| Visual stack | the same picture, re-saved / resized | perceptual hash within ~6 bits, cross-checked against dHash |
+| Visual stack | the same picture, re-saved / resized | perceptual hash within ~6 bits, cross-checked against dHash; photos only, since one picture does not stand for a whole video |
 | Near-dup cluster | the same scene/subject: bursts, crops, edits, video frames | perceptual hash within a looser threshold, pHash *and* dHash must agree |
 
 Near-uniform images (flat screenshots, gradients, dark frames) are excluded
