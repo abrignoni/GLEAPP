@@ -150,7 +150,9 @@ CREATE TABLE IF NOT EXISTS files (
                                           -- MediaID, series, flags, tags, Exif
     hashset_sources TEXT,                 -- JSON: every source that matched this file
                                           -- (Project VIC, hash stash, other sets), so a
-                                          -- hit in two places is kept as two
+                                          -- hit in two places is kept as two. "of" is
+                                          -- "inside" for a hit of the file inside a
+                                          -- property list (gleapp/plistmedia.py)
     hashset_mask  INTEGER,                -- which kinds of source matched; see MATCH_*
     stack_id      INTEGER,                -- exact-duplicate stack (== files.id of stack head)
     vstack_id     INTEGER,                -- visual stack: "same picture to the eye" (== head id)
@@ -186,7 +188,7 @@ CREATE TABLE IF NOT EXISTS files (
                                           -- the cache it came from, its key, and whether the join
                                           -- is complete. See gleapp/exocache.py.
     inside_info   TEXT,                   -- JSON: for a property list with a picture or video inside
-                                          -- it, what was found: size, SHA-256, how many. The row
+                                          -- it, what was found: size, hashes, how many. The row
                                           -- stays the list's own. See gleapp/plistmedia.py.
     exo_cache     INTEGER,                -- 1 when the row's name is one an ExoPlayer cache writes
                                           -- (a piece, its index, a .uid file), else 0. Decided in

@@ -410,6 +410,7 @@ full-size viewer shows the complete image with nothing over it.
 | `HASH` (blue) | matched an imported hash set that is not Project VIC, known-good or your stash (kind *known* or *other*) |
 | `NSRL` (green) | matched a *known-good* set (badge = the set name's first word, uppercased, cut to 6 characters); auto-categorized **Non-pertinent** if uncategorized |
 | `STASH` (purple) | matched your **local hash stash**: you previously put this file in a notable category (1-3 in the US) in another case of the same region |
+| `VIC INSIDE` | the word **INSIDE** on a VIC, HASH, NSRL or STASH badge: the hit is of the file inside a property list, not of the listed file (section 11) |
 | `ERR` (red) | processing error and no thumbnail: the file could not be decoded (open details for the reason) |
 | `N 👤` (teal) | face count from screening |
 | `📍` | has GPS coordinates |
@@ -755,7 +756,7 @@ many platforms and tools remove them.
 
 | Control | What it does |
 |---|---|
-| **Show** | *all files* (default), *any imported hash set*, or *only* one named set (e.g. one CyberTip). Filters to the files that set flagged. |
+| **Show** | *all files* (default), *any imported hash set*, or *only* one named set (e.g. one CyberTip). Filters to the files that set flagged, on their own hashes or on those of a file inside a property list; *hits of a file inside a property list* lists only the second kind. |
 | **Any known-hash hit** | Matched *any* hash set at all, including the global store (NSRL) and the local hash stash. |
 | **Hide known-NSRL** | Hides every file that matched a *known-good* set (NSRL etc.), so OS/app files stop cluttering review. The count is how many are hidden. |
 | **Match against my hash stash** / **Match against Project VIC sets** | Both on by default. Turn one off for a case that has nothing to do with it. Its existing flags are cleared at once (a flag from another source stays), and **Re-check** brings them back after you turn it on again. A Project VIC set imported before this option existed is not labeled VIC until it is imported again. |
@@ -925,6 +926,34 @@ store, keeps them out of your hash stash, and never looks them up. A set
 imported into a case before GLEAPP left them out can still hold them:
 **Re-check** takes the flag off an empty file that set flagged, and a category
 the file took from that match stays until you change it.
+
+A **property list with a video or picture inside it** is checked twice: on its own
+hashes, and on the MD5, SHA-1 and SHA-256 of the file inside.
+
+- Each hit says which of the two it is of. The tile's badge gets the word **INSIDE**
+  (for example `VIC INSIDE`) for the file inside, and the details pane, the CSV and JSON
+  reports, LAVA, and the *Hash matches* and *Known hash* fields of the HTML report say *the file inside the property list* or *the property list
+  itself*. A set that holds both is shown for both. **Show → Only: hits of a file inside a
+  property list** lists them.
+- A hit of the file inside does what any hit does. An uncategorized entry takes the
+  category a *known* set gives, the most severe one if several do. A known-good hit moves
+  an uncategorized entry to Non-pertinent, unless a *known* set matched as well.
+  **Hide known-NSRL** hides it when only known-good sets matched.
+- The entry's own MD5, SHA1 and SHA256 stay those of the property list. An MD5 list made
+  from the case and your hash stash get the list's MD5, not that of the file inside, and a
+  Project VIC export carries the entry's category on the list's MD5, not on the hashes of
+  the file inside.
+- The app that writes these lists often keeps less of a video than the length the list
+  states. A part has another MD5, SHA-1 and SHA-256 than the whole video, so a list of
+  those hashes that has only the whole one does not match it. No hit does not mean
+  that the video is unknown.
+- When a list holds more than one file, only one is checked: the one the *Property list*
+  line describes.
+- A case processed with an earlier version does not have these hashes. With the evidence
+  attached, click **Retry failed files** (*Errors* section), or run `gleapp process`: the
+  earlier version marked nearly all of these lists as errors. It drew a false picture of a
+  few, and only `gleapp process --force` redoes those. **Re-check** does not open the
+  evidence, so it cannot add the hashes.
 
 Set **kinds**:
 
@@ -1339,17 +1368,17 @@ Beyond ordinary JPEG/PNG/GIF/WebP/BMP/TIFF and video, GLEAPP decodes:
   out to be such a list, GLEAPP shows what is inside where that can be drawn or played.
   The entry stays the file in the evidence: its name, path, size, MD5, SHA1 and SHA256
   are the list's. The *Property list* line in the details pane, the report, the CSV/JSON
-  export (`inside_info`) and LAVA says so and gives the size and SHA-256 of the inner
-  file, the length the list states under `TOTAL_VIDEO_LENGTH` and, when the list holds
+  export (`inside_info`) and LAVA says so and gives the size, MD5, SHA1 and SHA-256 of
+  the inner file, the length the list states under `TOTAL_VIDEO_LENGTH` and, when the list holds
   more than one, how many (the largest video is the one shown). The media inside is
   often only the first part of the video, so there may be few key frames. Many lists
   hold a sound track and no picture track, and the error text says so. It also says when
   there is only a piece without its header or a header without picture data, when the
   list could not be read, and when it holds nothing GLEAPP reads. MD5, SHA1 and SHA256
-  hash lists are matched on the list's hashes, not on the inner file's; a perceptual
-  hash is that of the picture or video inside. In a case made with an earlier version,
-  run processing again to read them; `gleapp process --force` also redoes the few that
-  the earlier version drew a false picture of.
+  lists are matched on the list's hashes and on the inner file's: see section 11. The
+  perceptual hash is that of the picture or video inside. In a case made with an earlier
+  version, use **Retry failed files** to read them; `gleapp process --force` also redoes
+  the few that the earlier version drew a false picture of.
 - **Archives found inside a source**: see the next section.
 - **ExoPlayer media caches**: the pieces an Android app's video cache splits a
   video into are joined back into one file; see below.

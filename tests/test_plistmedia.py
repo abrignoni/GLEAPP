@@ -5,11 +5,15 @@ what is drawn, played and put in a report comes from the inner file. Everything 
 made up: the class name and keys are the ones the app writes, the media is generated.
 """
 
+import contextlib
+import csv
 import hashlib
 import io
 import json
 import plistlib
+import sqlite3
 import struct
+import time
 import zipfile
 from pathlib import Path
 
@@ -18,9 +22,9 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from gleapp import archive, lava, plistmedia, report
+from gleapp import archive, hashdb, hashstore, lava, plistmedia, report, stash
 from gleapp.case import Source, open_case
-from gleapp.pipeline import ingest_sources, process
+from gleapp.pipeline import ingest_sources, process, rematch_hashes
 
 # pylint: disable=redefined-outer-name
 # plistlib puts its formats in the module at run time
@@ -374,3 +378,223 @@ def test_limits_for_size_depth_and_number(tmp_path, monkeypatch, media):
 @pytest.mark.parametrize("keep", [8, 9, 40, 200, 1000])
 def test_a_list_cut_anywhere_is_damaged_and_never_raises(tmp_path, media, keep):
     assert _read(tmp_path, _keyed(media["clip"])[:keep]).error == plistmedia.DAMAGED
+
+
+# -- known-hash lists on the file inside ----------------------------------------
+
+def _hash_case(tmp_path, content: dict):
+    ev = tmp_path / "ev"
+    ev.mkdir()
+    for n, b in content.items():
+        (ev / n).write_bytes(b)
+    c = open_case(tmp_path / "case", create=True)
+    ingest_sources(c, [Source("ev", str(ev), include_other=True)])
+    process(c, workers=1, similar=False)
+    return c
+
+
+def _set(case, tmp_path, name, values, kind="known"):
+    p = tmp_path / f"{name}.csv"
+    p.write_text("\n".join(values), encoding="utf-8")
+    return hashdb.import_hashset(case.db, p, name=name, kind=kind)[0]
+
+
+def _hits(case, name):
+    raw = _row(case, name)["hashset_sources"]
+    return [(s["name"], s["via"], s.get("of")) for s in json.loads(raw)] if raw else []
+
+
+@pytest.fixture
+def one(tmp_path, files, media):
+    c = _hash_case(tmp_path, {"one.mp4": files["one.mp4"], "sound.mp4": files["sound.mp4"],
+                              "piece.m4v": files["piece.m4v"], "plain.jpg": media["jpg"]})
+    yield c
+    c.close()
+
+
+@pytest.mark.parametrize("algo", ["md5", "sha1", "sha256"])
+def test_a_list_hits_the_file_inside_and_says_so(one, tmp_path, files, media, algo):
+    def h(b):
+        return hashlib.new(algo, b).hexdigest()
+    _set(one, tmp_path, "inner", [h(media["clip"]) + ",2", h(_sound()), h(STYP), h(media["jpg"])])
+    rematch_hashes(one)
+    for n in ("one.mp4", "sound.mp4", "piece.m4v"):
+        assert _hits(one, n) == [("inner", algo, "inside")]
+        assert _row(one, n)[algo] == h(files[n])              # the row's own stay the list's
+    assert _hits(one, "plain.jpg") == [("inner", algo, None)]  # an ordinary file as before
+    assert _row(one, "one.mp4")["category"] == 2
+
+
+@pytest.mark.parametrize("when", ["before processing", "re-check"])
+def test_a_known_file_inside_is_found_when_nothing_can_be_drawn(tmp_path, files, media, when):
+    inner = {"sound.mp4": _sound(), "start.mp4": _start(media["clip"]), "piece.m4v": STYP}
+    ev = tmp_path / "ev"
+    ev.mkdir()
+    for n in inner:
+        (ev / n).write_bytes(files[n])
+    c = open_case(tmp_path / "case", create=True)
+    try:
+        ingest_sources(c, [Source("ev", str(ev), include_other=True)])
+        if when == "re-check":
+            process(c, workers=1, similar=False)
+            assert not any(_hits(c, n) for n in inner)
+        for algo in ("md5", "sha1", "sha256"):
+            _set(c, tmp_path, algo, [hashlib.new(algo, b).hexdigest() + ",1"
+                                     for b in inner.values()])
+        if when == "re-check":
+            from gleapp.web.app import create_app       # looked up here: see conftest
+            client = create_app(str(c.root)).test_client()
+            assert client.post("/api/rehash").status_code == 200
+            for _ in range(600):
+                job = client.get("/api/job").get_json()
+                if not job["running"]:
+                    break
+                time.sleep(0.05)
+            assert (job["running"], job["stage"]) == (False, "done")
+        else:
+            process(c, workers=1, similar=False)
+        for n in inner:
+            row = _row(c, n)
+            assert row["error"] and not row["thumb"]
+            assert set(_hits(c, n)) == {(a, a, "inside") for a in ("md5", "sha1", "sha256")}
+            assert (row["category"], row["md5"]) == (1, hashlib.md5(files[n]).hexdigest())
+    finally:
+        c.close()
+
+
+def test_a_set_with_both_files_and_a_set_that_is_removed(one, tmp_path, files, media):
+    both = _set(one, tmp_path, "both", [_sha(media["clip"]), _sha(files["one.mp4"])])
+    _set(one, tmp_path, "outer", [_sha(files["one.mp4"])])
+    _set(one, tmp_path, "inner", [_sha(media["clip"])])
+    rematch_hashes(one)
+    assert set(_hits(one, "one.mp4")) == {("both", "sha256", None), ("both", "sha256", "inside"),
+                                          ("outer", "sha256", None), ("inner", "sha256", "inside")}
+    assert {s["name"]: s["hits"] for s in one.db.list_hashsets()} == {"both": 1, "outer": 1,
+                                                                     "inner": 1}
+    one.db.delete_hashset(both)
+    rematch_hashes(one)
+    assert set(_hits(one, "one.mp4")) == {("outer", "sha256", None), ("inner", "sha256", "inside")}
+    assert one.db.drop_sources(name="outer") == 1
+    assert _hits(one, "one.mp4") == [("inner", "sha256", "inside")]
+    assert one.db.drop_sources(name="inner") == 1
+    assert _row(one, "one.mp4")["hashset_hit"] is None
+
+
+def test_known_good_and_notable_do_what_they_do_for_any_file(one, tmp_path, files, media):
+    _set(one, tmp_path, "good", [_sha(media["clip"]), _sha(media["jpg"])], kind="known-good")
+    rematch_hashes(one)
+    assert {_row(one, n)["category"] for n in ("one.mp4", "plain.jpg")} == {0}
+    assert _row(one, "one.mp4")["hashset_kind"] == "known-good"
+    # the list itself in a notable set: that one leads, and both are told
+    _set(one, tmp_path, "bad", [_sha(files["one.mp4"]) + ",1"])
+    one.db.update_file(_row(one, "one.mp4")["id"], category=5)
+    rematch_hashes(one)
+    row = _row(one, "one.mp4")
+    assert (row["hashset_hit"], row["hashset_kind"], row["category"]) == ("bad", "known", 1)
+    assert _hits(one, "one.mp4") == [("bad", "sha256", None), ("good", "sha256", "inside")]
+
+
+def test_a_project_vic_record_and_a_perceptual_hit_say_which_file(one, tmp_path, media):
+    vic = tmp_path / "vic.json"
+    vic.write_text(json.dumps({
+        "@odata.context": "http://example.invalid/ProjectVic/DataModels/2.0.xml/US/$metadata#Media",
+        "value": [{"MediaID": 77, "Category": 1, "Series": "S",
+                   "MD5": hashlib.md5(media["clip"]).hexdigest()}]}), encoding="utf-8")
+    hashstore.import_path(vic, name="VICS", kind="known")       # the store every case uses
+    stash.add([(hashlib.md5(media["clip"]).hexdigest(), 2, "t")], one.db.scheme.id)
+    rematch_hashes(one)
+    row = _row(one, "one.mp4")
+    assert _hits(one, "one.mp4") == [("VICS", "md5", "inside"),
+                                     (stash.STASH_NAME, "md5-stash", "inside")]
+    assert row["category"] == 1
+    rec = json.loads(row["hashset_vic"])
+    assert (rec["media_id"], rec["of"]) == (77, "inside")
+    page = report.export_html(one, tmp_path / "v.html").read_text(encoding="utf-8")
+    assert "VIC record is of" in page
+    with open(report.export_csv(one, tmp_path / "v.csv"), newline="", encoding="utf-8") as fh:
+        got = next(r for r in csv.DictReader(fh) if r["file_path"].endswith("one.mp4"))
+    assert (got["vic_record_media_id"], got["vic_record_of"]) == ("77", plistmedia.FILE_INSIDE)
+    # a perceptual hash is of the picture inside, also on a row matched before that was kept
+    near = tmp_path / "near.json"
+    near.write_text(json.dumps([{"PHash": row["phash"]}]), encoding="utf-8")
+    for s in hashstore.sets():
+        hashstore.delete_set(s["id"])
+    stash.clear()
+    hashdb.import_hashset(one.db, near, name="near", kind="known")
+    rematch_hashes(one)
+    assert _hits(one, "one.mp4") == [("near", "phash~0", "inside")]
+    assert plistmedia.hit_is_of(row, {"name": "near", "via": "phash~0"}) == plistmedia.FILE_INSIDE
+
+
+def test_every_way_out_says_which_file_was_hit(one, tmp_path, files, media):
+    _set(one, tmp_path, "inner", [_sha(media["clip"]), _sha(media["jpg"])])
+    _set(one, tmp_path, "outer", [_sha(files["sound.mp4"])])
+    rematch_hashes(one)
+    inside, itself = plistmedia.FILE_INSIDE, plistmedia.LIST_ITSELF
+    want = {"one.mp4": inside, "sound.mp4": itself, "plain.jpg": ""}
+    with open(report.export_csv(one, tmp_path / "r.csv"), newline="", encoding="utf-8") as fh:
+        rows = {Path(r["file_path"]).name: r for r in csv.DictReader(fh)}
+    assert {n: rows[n]["hashset_of"] for n in want} == want
+    assert rows["one.mp4"]["hash_matches"] == f"Hash set (inner): {inside}"
+    assert rows["plain.jpg"]["hash_matches"] == "Hash set (inner)"
+    got = json.loads(report.export_json(one, tmp_path / "r.json").read_text(encoding="utf-8"))
+    for f in got["files"]:
+        n = Path(f["file_path"]).name
+        if n in want:
+            assert f["hashset_of"] == want[n]
+            assert [s.get("of", "") for s in f["hashset_sources"]] == [want[n]]
+    page = report.export_html(one, tmp_path / "r.html", fields=["name", "hashset"]
+                              ).read_text(encoding="utf-8")
+    assert f"inner: {inside}" in page and f"outer: {itself}" in page
+    lava.export_lava(one, tmp_path / "lava")
+    with contextlib.closing(sqlite3.connect(next((tmp_path / "lava").glob("*.db")))) as db:
+        tables = [t for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        hits = next(t for t in tables if "known_hash_set_hits" in t.lower())
+        told = dict(db.execute(f'SELECT file_name, hit_is_of FROM "{hits}"'))
+        assert {Path(k).name: v or "" for k, v in told.items()} == want
+        listed = next(t for t in tables if "media_files" in t.lower())
+        assert {inside, itself} <= {v for (v,) in db.execute(
+            f'SELECT known_hash_set_is_of FROM "{listed}"')}
+    from gleapp.web.app import create_app       # looked up here: see conftest
+    client = create_app(str(one.root)).test_client()
+    for q, names in (("hashset_name=*inside", {"one.mp4"}), ("hashset_name=inner", {"one.mp4",
+                     "plain.jpg"}), (f"q={hashlib.md5(media['clip']).hexdigest()}", {"one.mp4"})):
+        found = client.get(f"/api/files?{q}").get_json()["files"]
+        assert {Path(f["rel_path"]).name for f in found} == names
+        assert all("inside_desc" in f for f in found)
+
+
+@pytest.mark.parametrize("evidence", ["there", "gone", "other", "same file in another list"])
+def test_rows_read_before_the_hashes_were_kept_get_only_those(one, tmp_path, media, evidence):
+    fid = _row(one, "one.mp4")["id"]
+    old = {k: v for k, v in _info(_row(one, "one.mp4")).items() if k not in ("md5", "sha1")}
+    kf = one.db.keyframes_for(fid)[0]["id"]
+    one.db.replace_keyframe_faces(kf, fid, [{"bbox": (1, 1, 9, 9), "score": 0.9}])
+    one.db.update_file(fid, inside_info=json.dumps(old), faces=1)
+    one.db.commit()
+
+    def state():
+        return ({k: v for k, v in dict(one.db.get_file(fid)).items()
+                 if k != "inside_info" and not k.startswith("hashset_")},
+                [k["id"] for k in one.db.keyframes_for(fid)],
+                one.db.conn.execute("SELECT COUNT(*) FROM faces").fetchone()[0])
+    before = state()
+    assert before[2] == 1
+    _set(one, tmp_path, "inner", [hashlib.md5(b).hexdigest()
+                                  for b in (media["clip"], media["bigger"])], kind="other")
+    rematch_hashes(one)
+    assert _hits(one, "one.mp4") == []                       # a re-check opens no evidence
+    path = tmp_path / "ev" / "one.mp4"
+    if evidence == "gone":
+        path.unlink()
+    elif evidence == "other":
+        path.write_bytes(_keyed(media["bigger"]))
+    elif evidence != "there":
+        path.write_bytes(_keyed(media["clip"], 5))
+    process(one, workers=1, similar=False)
+    assert state() == before
+    there = evidence in ("there", "same file in another list")
+    assert _hits(one, "one.mp4") == ([("inner", "md5", "inside")] if there else [])
+    new = _info(_row(one, "one.mp4"))
+    assert ("md5" in new) is there
+    assert {k: v for k, v in new.items() if k not in ("md5", "sha1")} == old

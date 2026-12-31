@@ -670,7 +670,7 @@ def _artifact_media_files(writer: "_Writer", rows: list[dict], media: dict[int, 
         ("Size", "integer"), "Dimensions", "Duration", "Camera",
         "MD5", "SHA1", "SHA256", "Perceptual Hash",
         ("Faces", "integer"), ("Skin Ratio", "real"),
-        "Known Hash Set", "Known Hash Set Kind",
+        "Known Hash Set", "Known Hash Set Is Of", "Known Hash Set Kind",
         ("Duplicate Stack", "integer"), ("Visual Group", "integer"),
         ("Similar Cluster", "integer"), "Triage", "Error",
         "Content Credentials", "AI Declared",
@@ -695,7 +695,9 @@ def _artifact_media_files(writer: "_Writer", rows: list[dict], media: dict[int, 
             row.get("md5") or "", row.get("sha1") or "", row.get("sha256") or "",
             row.get("phash") or "",
             row.get("faces"), row.get("skin_ratio"),
-            row.get("hashset_hit") or "", row.get("hashset_kind") or "",
+            row.get("hashset_hit") or "",
+            plistmedia.headline_is_of(row, _sources(row.get("hashset_sources"))),
+            row.get("hashset_kind") or "",
             row.get("stack_id"), row.get("vstack_id"), row.get("cluster_id"),
             row.get("triage") or "",
             _row_error(row, writer.heif_damage.get(media.get(row["id"], ""), ""))
@@ -1314,9 +1316,9 @@ def _artifact_vic_hashset_matches(writer: "_Writer", rows: list[dict],
     name = "Project VIC Hash-Set Matches"
     hits = [r for r in rows if r.get("hashset_vic")]
     headers = ["Hash Set", ("VIC Media ID", "integer"), ("Asserted Category", "integer"),
-               "File Name", "Path", ("Media", "media"), "Series", "VIC Tags",
+               "Record Is Of", "File Name", "Path", ("Media", "media"), "Series", "VIC Tags",
                "Victim Identified", "Offender Identified", "Distributed", "Suspected",
-               "Self-Generated", "VIC Exif", "MD5", "SHA1", "Case Category"]
+               "Self-Generated", "VIC Exif", "MD5", "SHA1", "Property List", "Case Category"]
     data = []
     for row in hits:
         rec = vicdetails.parse(row.get("hashset_vic")) or {}
@@ -1328,6 +1330,7 @@ def _artifact_vic_hashset_matches(writer: "_Writer", rows: list[dict],
         data.append([
             rec.get("set") or row.get("hashset_hit") or "", rec.get("media_id"),
             rec["category"] if "category" in rec else row.get("hashset_cat"),
+            plistmedia.hit_is_of(row, rec),
             row.get("disp_name") or "", row.get("disp_path") or "",
             writer.reference(media.get(row["id"]), name, row.get("disp_name") or ""),
             rec.get("series") or "", vicdetails.tags_text(rec.get("tags")),
@@ -1337,7 +1340,8 @@ def _artifact_vic_hashset_matches(writer: "_Writer", rows: list[dict],
             _flag(flags.get("is_suspected")),
             _flag(flags.get("self_generated")),
             vicdetails.exif_text(rec.get("exif")),
-            row.get("md5") or "", row.get("sha1") or "", row.get("category_label") or "",
+            row.get("md5") or "", row.get("sha1") or "", plistmedia.describe(row),
+            row.get("category_label") or "",
         ])
     writer.add_artifact(
         "GLEAPP Hash Sets", name, headers, data, icon="shield",
@@ -1353,7 +1357,12 @@ def _artifact_vic_hashset_matches(writer: "_Writer", rows: list[dict],
             "shown as yes or no: they are the "
             "distributing organisation's record, not findings this tool made or "
             "checked. File Name, Path, Media, MD5 and SHA1 describe the file in this "
-            "case. Case Category is the file's category in this case: when the file "
+            "case. For a property list with a file inside it, Record Is Of says which of "
+            "the two files the record's hash matched, Media is what is inside (for a "
+            "piece of a video, the list itself), MD5 and SHA1 "
+            "are of the list, and Property List gives the SHA-256 of the file inside, and its "
+            "MD5 and SHA1 where the case has them. Record Is Of and Property List are empty "
+            "for any other file. Case Category is the file's category in this case: when the file "
             "was uncategorized at matching, the lowest category any notable source "
             "asserted, which may be another set's or the hash stash's rather than this "
             "record's; otherwise the examiner's or one an import set. A row here "
@@ -1382,9 +1391,9 @@ def _artifact_hashset_hits(writer: "_Writer", case: Case, rows: list[dict],
                            media: dict[int, str], *, sources: int = 0) -> None:
     name = "Known Hash Set Hits"
     hits = [r for r in rows if r.get("hashset_hit")]
-    headers = ["Hash Set", "Set Kind", ("Asserted Category", "integer"), "Matched On",
-               "All Matches", "File Name",
-               "Path", ("Media", "media"), "MD5", "SHA1", "SHA256",
+    headers = ["Hash Set", "Hit Is Of", "Set Kind", ("Asserted Category", "integer"),
+               "Matched On", "All Matches", "File Name",
+               "Path", ("Media", "media"), "MD5", "SHA1", "SHA256", "Property List",
                "Case Category", ("Size", "integer"), "Kind"]
     data = []
     for row in hits:
@@ -1395,12 +1404,14 @@ def _artifact_hashset_hits(writer: "_Writer", case: Case, rows: list[dict],
         # none and falls back to it.
         top = next((x for x in found if x.get("name") == row.get("hashset_hit")), None)
         data.append([
-            row.get("hashset_hit") or "", row.get("hashset_kind") or "",
+            row.get("hashset_hit") or "", plistmedia.headline_is_of(row, found),
+            row.get("hashset_kind") or "",
             top.get("category") if top else row.get("hashset_cat"),
-            (top.get("via") or "") if top else "", matched_in(found, case.db),
+            (top.get("via") or "") if top else "", matched_in(found, case.db, row),
             row.get("disp_name") or "", row.get("disp_path") or "",
             writer.reference(media.get(row["id"]), name, row.get("disp_name") or ""),
             row.get("md5") or "", row.get("sha1") or "", row.get("sha256") or "",
+            plistmedia.describe(row),
             row.get("category_label") or "", row.get("size"), row.get("kind") or "",
         ])
     writer.add_artifact(
@@ -1433,7 +1444,18 @@ def _artifact_hashset_hits(writer: "_Writer", case: Case, rows: list[dict],
             "Matched On and All Matches are blank for a file matched before the case "
             "recorded them, until the case is re-checked, and for such a file this "
             "artifact cannot say whether it "
-            "matched byte-for-byte or only looked alike. A file with no hit is absent "
+            "matched byte-for-byte or only looked alike. A property list with a file "
+            "inside it is compared on its own hashes and on those of the file inside. For "
+            "such a list Hit Is Of says which of the two Hash Set's entry matched, All "
+            "Matches says it for every source, MD5, SHA1 and SHA256 are of the list, and "
+            "Property List gives the SHA-256 of the file inside, and its MD5 and SHA1 where the "
+            "case has them. Where one set holds both, Hit "
+            "Is Of names both, and Asserted Category and Matched On are of the one All Matches "
+            "gives first. Hit Is Of and Property List "
+            "are empty for any other file. The first part of a video has another MD5, "
+            "SHA-1 and SHA-256 than the whole video, so a list of those hashes that has only "
+            "the whole one does not match a part. "
+            "A file with no hit is absent "
             "from this artifact, which records only that none of the sources checked "
             "held a matching entry. An artifact with no rows is normally left out of "
             "this report, and this one is the exception: where the Known Hash Sets "
@@ -1616,8 +1638,12 @@ _MEDIA_NOTES = (
     "Duration, Perceptual Hash, Camera, Faces, Skin Ratio and any location are then read "
     "from what is inside. Capture Time is too, unless the row already had a date. Media is "
     "what is inside, except for a piece, where Media is the list itself. The column gives "
-    "the size and SHA-256 of what is inside. Path, Size, MD5, SHA1 and SHA256 are of the "
-    "list, and Content Credentials and AI Declared are read from the list."
+    "the size and hashes of what is inside; its MD5 and SHA1 are missing "
+    "where GLEAPP has not read the list again since it began to keep them. Path, "
+    "Size, MD5, SHA1 and SHA256 are of the list, and Content Credentials and "
+    "AI Declared are read from the list. Known Hash Set "
+    "Is Of says whether the hit is of the list, of the file inside it, or of both. It is "
+    "empty for any other file and for a list with no hit."
 )
 
 

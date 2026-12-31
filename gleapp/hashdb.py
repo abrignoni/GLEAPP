@@ -23,6 +23,8 @@ into the global store (``gleapp.hashstore``), which every case is matched
 against, and ``import_hashset`` refuses one (see ``case_refusal``).
 
 Matching order per file: sha256 -> sha1 -> md5 -> phash (Hamming <= threshold).
+A property list with a picture or video inside it (``gleapp.plistmedia``) is matched on
+its own hashes and on those of the file inside, and each hit says which file it is of.
 
 **PhotoDNA is stored, not matched.** It is a 144-byte robust hash, unrelated to
 the 64-bit perceptual hash GLEAPP computes, and comparing two PhotoDNA values
@@ -40,7 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Generator, Iterator, Mapping
 
-from . import jsonstream, vicdetails
+from . import jsonstream, plistmedia, vicdetails
 from .db import (PHASH_ALGO, PHOTODNA_ALGO, CaseDB, is_empty_file_hash,
                  is_uncategorized, severity_key)
 from .hashing import hamming
@@ -652,22 +654,30 @@ def match_all(db: CaseDB, row, *, phash_threshold: int = 6,
     zero-byte file has it, so it identifies none of them (see
     ``db.EMPTY_FILE_HASHES``). No import stores one now, but a set imported into
     a case by an earlier version can still hold it.
+
+    A row that is a property list with a file inside it is looked up twice, on its own
+    hashes and on the inner file's. A hit of the inner file carries ``of`` 'inside'
+    (``plistmedia.INSIDE``), and a set that holds both files is listed once for each.
+    The perceptual hash of such a row is of the picture inside, so that hit carries it too.
     """
     from . import hashstore, stash
 
     hits: list[dict] = []
-    seen: set[str] = set()
+    seen: set[tuple[str, bool]] = set()
+    inner = plistmedia.hashes(row)
 
     def add(hit: dict) -> None:
-        if hit["name"] in seen:
+        if (hit["name"], inside) in seen:
             return
         if hit.get("vic") and not use_vic:
             return
-        seen.add(hit["name"])
-        hits.append(hit)
+        seen.add((hit["name"], inside))
+        hits.append({**hit, "of": plistmedia.INSIDE} if inside else hit)
 
-    for algo in ("sha256", "sha1", "md5"):
-        val = row[algo] if algo in row.keys() else None
+    look = [(False, algo, row[algo] if algo in row.keys() else None)
+            for algo in ("sha256", "sha1", "md5")]
+    look += [(True, algo, inner.get(algo)) for algo in ("sha256", "sha1", "md5")]
+    for inside, algo, val in look:
         if not val or is_empty_file_hash(algo, val):
             continue
         for h in db.match_hash_all(algo, val):
@@ -694,7 +704,7 @@ def match_all(db: CaseDB, row, *, phash_threshold: int = 6,
         # matching many files passes the entries it read once (rematch_hashes).
         best = (phash_entries or PhashEntries(db)).best(ph, phash_threshold, use_vic)
         if best:
-            return [best]
+            return [{**best, "of": plistmedia.INSIDE} if inner else best]
     return []
 
 
@@ -720,10 +730,12 @@ def source_mask(hits: list[dict]) -> int:
 def sources_json(hits: list[dict]) -> str:
     """``files.hashset_sources``: one entry per source that flagged the file,
     most notable first. ``name`` comes second on purpose, so ``db.source_like``
-    can find a set by its name followed by a comma."""
+    can find a set by its name followed by a comma. ``of`` is there only for a hit
+    of the file inside a property list."""
     return json.dumps(
         [{"src": hit_source(h), "name": h["name"], "kind": h["kind"],
-          "category": h["category"], "via": h["via"]} for h in ordered_hits(hits)],
+          "category": h["category"], "via": h["via"],
+          **({"of": h["of"]} if h.get("of") else {})} for h in ordered_hits(hits)],
         ensure_ascii=False)
 
 
@@ -761,4 +773,6 @@ def vic_record(db: CaseDB, hit: Mapping[str, object] | None) -> dict | None:
         out = vicdetails.lookup(db.conn, hs_id, mid)
     out["set"] = hit.get("name")
     out["category"] = hit.get("category")
+    if hit.get("of"):
+        out["of"] = hit["of"]
     return out

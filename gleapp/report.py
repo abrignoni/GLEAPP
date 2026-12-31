@@ -32,11 +32,11 @@ _CSV_FIELDS = [
     "md5", "sha1", "sha256", "phash", "width", "height", "duration",
     "gps_lat", "gps_lon", "camera", "faces", "skin_ratio",
     "category", "category_label", "triage", "flags_label",
-    "hashset_hit", "hashset_cat", "hashset_kind", "hash_matches",
+    "hashset_hit", "hashset_of", "hashset_cat", "hashset_kind", "hash_matches",
     "stack_id", "vstack_id", "cluster_id", "notes",
     "media_id", "orig_name", "orig_path", "mime", "origin", "content_unverified",
     "recorded_times", "cache_info", "inside_info",
-    "vic_record_media_id", "vic_series", "vic_flags", "vic_tags", "vic_exif",
+    "vic_record_media_id", "vic_record_of", "vic_series", "vic_flags", "vic_tags", "vic_exif",
     # Content Credentials (gleapp/provenance.py); "Not read" until a pass read the file
     "c2pa_credentials", "c2pa_ai", "c2pa_signer_stated", "c2pa_generator",
     "c2pa_source_types", "c2pa_actions",
@@ -78,7 +78,14 @@ def _rows(case: Case, where: str = "") -> list[dict]:
         d["hashset_vic"] = vicdetails.parse(d.get("hashset_vic"))
         # every source that flagged the file, as a list and as readable text
         d["hashset_sources"] = _sources(d.get("hashset_sources"))
-        d["hash_matches"] = matched_in(d["hashset_sources"], case.db)
+        d["hash_matches"] = matched_in(d["hashset_sources"], case.db, d)
+        # for a property list with a file inside it, which of the two each hit is of
+        d["hashset_of"] = plistmedia.headline_is_of(d, d["hashset_sources"])
+        d["vic_record_of"] = (plistmedia.hit_is_of(d, d["hashset_vic"])
+                              if d["hashset_vic"] else "")
+        for x in d["hashset_sources"] + ([d["hashset_vic"]] if d["hashset_vic"] else []):
+            if of := plistmedia.hit_is_of(d, x):
+                x["of"] = of
         out.append(d)
     return out
 
@@ -98,10 +105,11 @@ def _sources(raw) -> list[dict]:
     return val if isinstance(val, list) else []
 
 
-def matched_in(sources: list[dict], db=None) -> str:
+def matched_in(sources: list[dict], db=None, row=None) -> str:
     """The sources that flagged a file, as one line: ``Project VIC (VICS set,
     category 2); Hash stash (category 2)``. The stash is never named, since its
-    name is the label."""
+    name is the label. For ``row`` a property list with a file inside it, each says
+    which of the two it is of."""
     parts = []
     for x in sources:
         label = _SOURCE_LABEL.get(x.get("src"), "Hash set")
@@ -111,7 +119,9 @@ def matched_in(sources: list[dict], db=None) -> str:
         if not (db.is_uncategorized if db is not None
                 else is_uncategorized)(x.get("category")):
             detail.append(f"category {x['category']}")
-        parts.append(label + (f" ({', '.join(detail)})" if detail else ""))
+        of = plistmedia.hit_is_of(row, x) if row is not None else ""
+        parts.append(label + (f" ({', '.join(detail)})" if detail else "")
+                     + (f": {of}" if of else ""))
     return "; ".join(parts)
 
 
@@ -400,7 +410,8 @@ _FIELD_DEFS: dict[str, tuple[str, "callable", bool]] = {
     "origin":     ("How recovered", _origin_label, False),
     "mime":       ("MIME type",     lambda d: d.get("mime") or "", False),
     "media_id":   ("VIC MediaID",   lambda d: str(d["media_id"]) if d.get("media_id") is not None else "", False),
-    "hashset":    ("Known hash",    lambda d: d.get("hashset_hit") or "", False),
+    "hashset":    ("Known hash",    lambda d: ": ".join(
+        x for x in (d.get("hashset_hit"), d.get("hashset_of")) if x), False),
     "hash_matches": ("Hash matches", lambda d: d.get("hash_matches") or "", False),
     # A Project VIC value: the file's own where a VIC import gave it one, else
     # the one on the Project VIC hash-set record the file matched.
@@ -1314,6 +1325,9 @@ def _card_html(case: Case, d: dict, keys: list[str], thumb_root: Path,
         # always, whatever fields were chosen: what the card shows is not the listed file
         parts.append(f"<div class='f'><span class='k'>Property list</span>"
                      f"<span class='v'>{html.escape(inside)}</span></div>")
+    if d.get("vic_record_of") and any(k.startswith("vic_") for k in keys):
+        parts.append(f"<div class='f'><span class='k'>VIC record is of</span>"
+                     f"<span class='v'>{html.escape(d['vic_record_of'])}</span></div>")
     note = d.get("error") or ""
     if "error" not in keys and (inside or note.startswith(plistmedia.PREFIX)) and note:
         parts.append(f"<div class='f'><span class='k'>Picture</span>"

@@ -125,26 +125,42 @@ function hashSources(f) {
     name: f.hashset_hit, kind: f.hashset_kind, category: f.hashset_cat,
   }];
 }
+/* For a property list with a file inside it, which of the two a hit is of; "" for any
+   other file. Mirrors plistmedia.hit_is_of: a perceptual hash is of the picture inside. */
+const hitInside = (f, s) => s.of === "inside"
+  || (!!f.inside_desc && String(s.via || "").startsWith("phash"));
+const hitIsOf = (f, s) => hitInside(f, s) ? "the file inside the property list"
+  : f.inside_desc ? "the property list itself" : "";
+function headlineIsOf(f) {
+  return [...new Set(hashSources(f).filter(s => s.name === f.hashset_hit)
+    .map(s => hitIsOf(f, s)).filter(Boolean))].join(" and ");
+}
 function hashBadges(f) {
-  // one badge per kind of source, however many sets of that kind matched
+  // one badge per kind of source, however many sets of that kind matched, and one of
+  // its own for hits of the file inside a property list
   const groups = new Map();
   for (const s of hashSources(f)) {
-    if (!groups.has(s.src)) groups.set(s.src, []);
-    groups.get(s.src).push(s);
+    const k = s.src + (hitInside(f, s) ? "|inside" : "");
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(s);
   }
   const out = [];
-  for (const [src, list] of groups) {
+  for (const list of groups.values()) {
+    const src = list[0].src;
+    const of = hitIsOf(f, list[0]);
+    const tail = of ? ` — this hit is of ${of}` : "";
+    const mark = hitInside(f, list[0]) ? " INSIDE" : "";
     const what = list.map(s => s.name + (hasCat(s.category) ? ` — category ${s.category}` : "")).join("; ");
     if (src === "vic")
-      out.push(`<span class="b vic" title="${esc(`In Project VIC hash set: ${what}`)}">VIC</span>`);
+      out.push(`<span class="b vic" title="${esc(`In Project VIC hash set: ${what}${tail}`)}">VIC${mark}</span>`);
     else if (src === "stash") {
       const cat = hasCat(list[0].category) ? ` — category ${list[0].category}` : "";
-      out.push(`<span class="b stash" title="${esc(`In your local hash stash — you previously categorized this file${cat}`)}">STASH</span>`);
+      out.push(`<span class="b stash" title="${esc(`In your local hash stash — you previously categorized ${of ? `a file with the same MD5 as ${of}` : "this file"}${cat}`)}">STASH${mark}</span>`);
     } else if (src === "good")
-      out.push(`<span class="b good" title="${esc(what)}">${
-        esc(String(list[0].name).split(/[\s_-]/)[0].toUpperCase().slice(0, 6))}</span>`);
+      out.push(`<span class="b good" title="${esc(what + tail)}">${
+        esc(String(list[0].name).split(/[\s_-]/)[0].toUpperCase().slice(0, 6))}${mark}</span>`);
     else
-      out.push(`<span class="b hit" title="${esc(what)}">HASH</span>`);
+      out.push(`<span class="b hit" title="${esc(what + tail)}">HASH${mark}</span>`);
   }
   return out.join("");
 }
@@ -154,7 +170,9 @@ function matchedInText(f) {
     const bits = [];
     if (s.src !== "stash" && s.name) bits.push(s.name);
     if (hasCat(s.category)) bits.push(`category ${s.category}`);
-    return (SRC_LABEL[s.src] || "Hash set") + (bits.length ? ` (${bits.join(", ")})` : "");
+    const of = hitIsOf(f, s);
+    return (SRC_LABEL[s.src] || "Hash set") + (bits.length ? ` (${bits.join(", ")})` : "")
+      + (of ? `: ${of}` : "");
   }).join("; ");
 }
 
@@ -726,7 +744,8 @@ const LIST_DEFS = [
   { key: "triage", label: "Triage", type: "text", get: f => f.triage || "" },
   { key: "notes", label: "Notes", type: "text", get: f => f.notes || "" },
   { key: "flags", label: "Flags", type: "text", get: f => (f.flags || []).map(x => x.name).join(", ") },
-  { key: "hashset_hit", label: "Hash set", type: "text", get: f => f.hashset_hit || "" },
+  { key: "hashset_hit", label: "Hash set", type: "text",
+    get: f => [f.hashset_hit, headlineIsOf(f)].filter(Boolean).join(": ") },
   { key: "hashset_kind", label: "Hash kind", type: "enum", get: f => f.hashset_kind || "",
     options: [{ value: "known", label: "known" }, { value: "known-good", label: "known-good" },
               { value: "other", label: "other" }] },
@@ -1583,6 +1602,7 @@ async function showMeta(id) {
     ["MIME", f.mime || ""],
     ["VIC MediaID", f.media_id ?? ""],
     ["VIC record MediaID", vic.mediaId],
+    ["VIC record is of", vic.isOf],
     ["VIC series", vic.series],
     ["VIC tags", vic.tags],
     ["VIC flags", vic.flags],
@@ -2765,6 +2785,7 @@ function vicView(f) {
   try { own = f.vic_flags ? JSON.parse(f.vic_flags) : null; } catch (e) { own = null; }
   return {
     mediaId: rec.media_id ?? "",
+    isOf: f.hashset_vic ? hitIsOf(f, rec) : "",
     series: f.vic_series || rec.series || "",
     tags: vicTagsText(f.vic_tags) || vicTagsText(rec.tags),
     flags: vicFlagsText(own) || vicFlagsText(rec.flags),
@@ -3353,6 +3374,7 @@ function renderCaseSets(sets) {
       `<option value="Local Hash Stash">Only: Hash stash hits</option>` +
       `<option value="*both">Only: hit in both Project VIC and the stash</option>` +
       `<option value="*good">Only: NSRL / known-good hits</option>` +
+      `<option value="*inside">Only: hits of a file inside a property list</option>` +
       (sets.length ? `<option value="*">Any imported hash set</option>` : "") +
       sets.map(s => `<option value="${esc(s.name)}">Only: ${esc(s.name)}</option>`).join("");
     sel.value = [...sel.options].some(o => o.value === cur) ? cur : "";

@@ -208,7 +208,10 @@ def read(path: str | Path) -> Found:
     else:
         digest, data = max(pieces.items(), key=lambda m: len(m[1]))
         kind = "piece"
+    # all three, so that a hash list of any kind can be matched on it (hashdb.match_all)
     info = {"kind": kind, "size": len(data), "sha256": digest.hex(),
+            "md5": hashlib.md5(data, usedforsecurity=False).hexdigest(),
+            "sha1": hashlib.sha1(data, usedforsecurity=False).hexdigest(),
             "found": len(media) or len(pieces)}
     if not whole:
         info["searched"] = "part"
@@ -321,6 +324,54 @@ def _info(row) -> dict:
     return got if isinstance(got, dict) else {}
 
 
+def hashes(row) -> dict:
+    """The hashes of the file inside this row's property list, by algorithm; empty for
+    any other row."""
+    return {k: v for k, v in _info(row).items() if k in ("md5", "sha1", "sha256") and v}
+
+
+def hashes_missing(row) -> bool:
+    """True for a row read before the MD5 and SHA1 of the file inside were kept."""
+    got = hashes(row)
+    return "sha256" in got and not ("md5" in got and "sha1" in got)
+
+
+def with_hashes(info: str, again: str | None) -> str | None:
+    """``info`` with the MD5 and SHA1 of ``again``, both ``inside_info`` texts, or None
+    when they are not of one inner file by its SHA-256. The rest stays as it was: the list
+    read again can be another one that holds the same file."""
+    old, new = (_info({"inside_info": x}) for x in (info, again))
+    if not old.get("sha256") or old["sha256"] != new.get("sha256"):
+        return None
+    return json.dumps({**old, "md5": new["md5"], "sha1": new["sha1"]})
+
+
+# which of the two files a known-hash hit is of. A hit's ``of`` is INSIDE or absent.
+INSIDE = "inside"
+FILE_INSIDE = "the file inside the property list"
+LIST_ITSELF = "the property list itself"
+
+
+def hit_is_of(row, hit) -> str:
+    """Which file a known-hash hit (an entry of ``files.hashset_sources``, or
+    ``files.hashset_vic``) is of. Empty for a file that is not such a list, where a hit
+    can only be of the file. A perceptual hash is always of the picture inside."""
+    if hit.get("of") == INSIDE:
+        return FILE_INSIDE
+    if not _info(row):
+        return ""
+    return FILE_INSIDE if str(hit.get("via") or "").startswith("phash") else LIST_ITSELF
+
+
+def headline_is_of(row, sources: list[dict]) -> str:
+    """The same for the set named in ``files.hashset_hit``, which may have hit both."""
+    name = row["hashset_hit"] if "hashset_hit" in row.keys() else None
+    if not name:
+        return ""
+    got = [hit_is_of(row, s) for s in sources if s.get("name") == name] or [hit_is_of(row, {})]
+    return " and ".join(x for x in dict.fromkeys(got) if x)
+
+
 def describe(row) -> str:
     """``inside_info`` as a line a person reads, the same in the details pane, the
     reports and the exports. Empty for any other file."""
@@ -334,7 +385,10 @@ def describe(row) -> str:
     if i.get("kind") != "piece":
         text += ("Anything shown or played for this entry comes from inside the list, not "
                  "from the file itself. ")
-    text += f"Inside: {size:,} bytes, SHA-256 {i.get('sha256')}."
+    text += f"Inside: {size:,} bytes, "
+    if i.get("md5") and i.get("sha1"):
+        text += f"MD5 {i['md5']}, SHA1 {i['sha1']}, "
+    text += f"SHA-256 {i.get('sha256')}."
     if stated:
         text += f" The list gives {LENGTH_KEY} as {stated:,}."
     n = i.get("found") or 1
