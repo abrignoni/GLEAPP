@@ -18,7 +18,10 @@ package's worker instead.
 
 from __future__ import annotations
 
+import ctypes
+import faulthandler
 import os
+import signal
 import sys
 
 # The directory that holds this ``gleapp`` package: the checkout root in a
@@ -35,6 +38,7 @@ _BOOTSTRAP = (
     "import importlib, sys; root, name = sys.argv[1:3]; "
     "sys.path[:1] == [''] and sys.path.pop(0); "
     "root in sys.path or sys.path.insert(0, root); "
+    "importlib.import_module('gleapp.workers').end_quietly(); "
     "sys.exit(importlib.import_module(name).main(sys.argv[3:]))"
 )
 
@@ -45,3 +49,25 @@ def worker_command(name: str) -> list[str]:
     if getattr(sys, "frozen", False):
         return [sys.executable, f"--{name}"]
     return [sys.executable, "-c", _BOOTSTRAP, _PACKAGE_PARENT, f"gleapp._{name}"]
+
+
+def end_quietly(signals=(signal.SIGABRT, signal.SIGSEGV, signal.SIGFPE, signal.SIGILL,
+                         getattr(signal, "SIGBUS", signal.SIGABRT))) -> None:
+    """Called by a worker at its start, never by GLEAPP itself: when a decoder crashes it,
+    macOS shows no "quit unexpectedly" window.
+
+    macOS shows one for every program that a signal ends, and a file that crashes its
+    worker crashes one worker for each group it is tried in. So the C library's own
+    ``_exit`` answers those signals: the worker ends at once with the number of the signal
+    as its exit code, which its caller takes for the crash it is. ``faulthandler`` comes
+    first and writes where it happened to the worker's error output, since macOS writes no
+    crash report then either.
+    """
+    if sys.platform != "darwin":
+        return
+    libc = ctypes.CDLL(None)
+    libc.signal.argtypes = [ctypes.c_int, ctypes.c_void_p]
+    libc.signal.restype = ctypes.c_void_p
+    for number in signals:
+        libc.signal(number, ctypes.cast(libc._exit, ctypes.c_void_p))  # pylint: disable=protected-access
+    faulthandler.enable(2)          # its error output, open or not in Python

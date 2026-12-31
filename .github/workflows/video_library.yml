@@ -102,7 +102,7 @@ jobs:
           python packaging/video_library/library.py list after.json
           python packaging/video_library/library.py compare before.json after.json
       - name: GLEAPP's video tests with it
-        run: python -m pytest tests/test_video_key_frames.py -q
+        run: python -m pytest tests/test_video_key_frames.py tests/test_worker_launch.py -q -rs
 
   # The four files, what they were built from, and their checksums, in one artifact.
   collect:

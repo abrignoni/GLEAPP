@@ -10,6 +10,8 @@ GLEAPP uses, with the working directory moved away from the checkout
 (``gleapp/workers.py`` has the launch).
 """
 
+import os
+import signal
 import struct
 import subprocess
 import sys
@@ -134,3 +136,48 @@ def test_a_frozen_build_starts_its_own_executable_with_a_flag_it_dispatches(name
     entry = (Path(__file__).resolve().parents[1] / "packaging" / "entrypoint.py").read_text()
     assert f'sys.argv[1] == "--{name}"' in entry
     assert f"from gleapp._{name} import main" in entry
+
+
+MAC = pytest.mark.skipif(sys.platform != "darwin", reason="macOS shows the window")
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _child(code: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-c", code], cwd=ROOT, check=False, timeout=60,
+                          capture_output=True, text=True)
+
+
+@MAC
+def test_a_signal_ends_a_worker_with_its_number():
+    """With a signal that macOS shows no window for, whatever comes of it."""
+    kill = "import os, signal, gleapp.workers as w; {}os.kill(os.getpid(), signal.SIGUSR1)"
+    assert _child(kill.format("")).returncode == -signal.SIGUSR1
+    assert _child(kill.format("w.end_quietly([signal.SIGUSR1]); ")).returncode == signal.SIGUSR1
+
+
+@MAC
+@pytest.mark.skipif(not os.environ.get("CI"), reason="a crash here could show a window")
+def test_a_crashed_worker_says_where_and_ends_with_the_signals_number():
+    r = _child("import os, gleapp.workers as w; w.end_quietly(); os.abort()")
+    assert r.returncode == signal.SIGABRT and "Fatal Python error: Aborted" in r.stderr
+    r = _child("import ctypes, gleapp.workers as w; w.end_quietly(); ctypes.string_at(0)")
+    assert r.returncode in (signal.SIGSEGV, signal.SIGBUS) and "string_at" in r.stderr
+
+
+@MAC
+def test_a_worker_starts_with_it_and_importing_gleapp_does_not(tmp_path, monkeypatch):
+    """The C library names the handler in place: 0 is the system's own."""
+    from gleapp.workers import worker_command
+    ask = ("import ctypes, signal\n"
+           "def main(argv=None):\n"
+           "    c = ctypes.CDLL(None); c.signal.restype = ctypes.c_void_p\n"
+           "    print([bool(c.signal(int(n), None)) for n in (signal.SIGABRT, signal.SIGSEGV)])\n")
+    (tmp_path / "asked.py").write_text(ask)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.delenv("PYTHONFAULTHANDLER", raising=False)
+    r = subprocess.run([*worker_command("vidworker")[:-1], "asked"], check=False, timeout=60,
+                       capture_output=True, text=True)
+    assert r.stdout.strip() == "[True, True]", r.stderr
+    assert _child("import gleapp.media, asked; asked.main()").stdout.strip() == "[False, False]"
+    entry = (ROOT / "packaging" / "entrypoint.py").read_text(encoding="utf-8")
+    assert entry.count("end_quietly()") == 1 and entry.index("end_quietly()") < entry.index("_vidworker")

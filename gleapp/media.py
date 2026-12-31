@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
 from pathlib import Path
 
 import cv2
@@ -74,6 +75,12 @@ def _reading_time(paths: list) -> int:
     return size // 10_000_000
 
 
+def _tell_of_crash(r) -> None:
+    """What a child process wrote before it crashed, for whoever looks for the reason."""
+    if r.returncode:
+        print(f"video worker ended with {r.returncode}: {(r.stderr or '')[-2000:]}", file=sys.stderr)
+
+
 def extract_video_isolated(path: str | Path, thumb_dir: Path, *,
                            count: int, screen: bool, timeout: int = 120) -> dict | None:
     """Probe + key frames in a child process; None if it crashes/hangs/times out."""
@@ -88,6 +95,7 @@ def extract_video_isolated(path: str | Path, thumb_dir: Path, *,
                            timeout=timeout + _reading_time([path]))
     except (subprocess.TimeoutExpired, OSError):
         return None
+    _tell_of_crash(r)
     if r.returncode != 0 or not r.stdout.strip():
         return None
     try:
@@ -123,6 +131,7 @@ def extract_videos_batch(paths: list[str], thumb_dir: Path, *, count: int,
         try:
             r = subprocess.run(cmd, capture_output=True, text=True,
                                timeout=timeout + _reading_time(paths))
+            _tell_of_crash(r)
             lines = (r.stdout or "").splitlines()
         except (subprocess.TimeoutExpired, OSError):
             lines = []

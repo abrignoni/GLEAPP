@@ -30,6 +30,9 @@ def wants_web(args: list[str]) -> bool:
 if __name__ == "__main__":
     multiprocessing.freeze_support()
     # isolated workers re-invoke GLEAPP.exe (crash-safe decoding)
+    if len(sys.argv) > 1 and sys.argv[1] in ("--vidworker", "--texworker", "--edbworker"):
+        from gleapp.workers import end_quietly
+        end_quietly()
     if len(sys.argv) > 1 and sys.argv[1] == "--vidworker":
         from gleapp._vidworker import main as vw_main
         sys.exit(vw_main(sys.argv[2:]))
