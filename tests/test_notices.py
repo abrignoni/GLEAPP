@@ -11,6 +11,7 @@ copies out of gleapp/models with no licence entry, which is how YuNet shipped.
 from __future__ import annotations
 
 import hashlib
+import json
 import sys
 from email.message import Message
 from pathlib import Path
@@ -106,6 +107,25 @@ def test_a_licence_text_beside_the_code_is_collected_too(tmp_path, only_fakes):
     assert unknown == []
     assert "ffmpeg and friends" in text
     assert "LICENSE-3RD-PARTY.txt" in text
+
+
+def test_the_conda_packages_of_the_bundled_files_are_listed_with_their_texts(tmp_path):
+    prefix, unpacked = tmp_path / "env", tmp_path / "pkgs"
+    for name, text in (("used", "terms of use"), ("bare", ""), ("unused", "other terms")):
+        (prefix / "lib").mkdir(parents=True, exist_ok=True)
+        (prefix / "lib" / f"lib{name}.1.dylib").write_bytes(b"")
+        (prefix / "conda-meta").mkdir(exist_ok=True)
+        (prefix / "conda-meta" / f"{name}-1.json").write_text(json.dumps({
+            "name": name, "version": "1", "license": "MIT", "files": [f"lib/lib{name}.1.dylib"],
+            "extracted_package_dir": str(unpacked / name)}), encoding="utf-8")
+        (unpacked / name).mkdir(parents=True)
+        if text:
+            (unpacked / name / "info" / "licenses" / "doc").mkdir(parents=True)
+            (unpacked / name / "info" / "licenses" / "doc" / "COPYING").write_text(text, encoding="utf-8")
+    entries = make_notices.conda_entries(
+        [str(prefix / "lib" / "libused.1.dylib"), str(prefix / "lib" / "libbare.1.dylib")], prefix)
+    assert [(e["name"], e["declared"], e["texts"]) for e in entries] == [
+        ("bare", "MIT", []), ("used", "MIT", [("doc/COPYING", "terms of use")])]
 
 
 def test_build_only_packages_are_not_credited(only_fakes):

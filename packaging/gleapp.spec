@@ -170,7 +170,9 @@ def _bundled_distributions():
     return names or None
 
 
-_notices_text, _unknown = make_notices.build_notices(only=_bundled_distributions(), root=ROOT)
+_notices_text, _unknown = make_notices.build_notices(
+    only=_bundled_distributions(), root=ROOT,
+    files=[src for _dest, src, _kind in a.binaries + a.datas if src])
 if _unknown:
     raise SystemExit(
         "build refused: nothing is known about the licence of "

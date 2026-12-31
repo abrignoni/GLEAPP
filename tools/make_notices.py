@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.metadata as md
+import json
 import sys
 from pathlib import Path
 
@@ -216,6 +217,34 @@ def installed_entries(only: set[str] | None = None) -> list[dict]:
     return sorted(entries, key=lambda e: e["name"].lower())
 
 
+def conda_entries(files: list[str], prefix: Path | None = None) -> list[dict]:
+    """One entry per conda package that one of the files belongs to.
+
+    The macOS build takes OpenCV and the libraries below it from conda-forge. conda notes in
+    conda-meta which files a package brought and where it was unpacked; its licence texts
+    are there, not in the environment. Without conda there is nothing to list.
+    """
+    prefix = Path(prefix or sys.prefix).resolve()
+    shipped = {Path(f).resolve() for f in files}
+    entries = []
+    for note in sorted((prefix / "conda-meta").glob("*.json")):
+        package = json.loads(note.read_text(encoding="utf-8"))
+        if not any((prefix / f).resolve() in shipped for f in package["files"]):
+            continue
+        unpacked = Path(package["extracted_package_dir"])
+        if not unpacked.is_dir():
+            raise SystemExit(f"{unpacked} is gone, and the licence texts of {package['name']} with it")
+        texts = unpacked / "info" / "licenses"
+        entries.append({
+            "name": package["name"],
+            "version": package["version"],
+            "declared": package.get("license") or "",
+            "texts": [(f.relative_to(texts).as_posix(), _read(f) or "")
+                      for f in sorted(texts.rglob("*")) if f.is_file()],
+        })
+    return entries
+
+
 def gaps(entries: list[dict]) -> list[str]:
     """Distributions nothing is known about: no licence text and no declaration.
 
@@ -226,10 +255,16 @@ def gaps(entries: list[dict]) -> list[str]:
     return sorted(e["name"] for e in entries if not e["texts"] and not e["declared"])
 
 
-def build_notices(only: set[str] | None = None, root: Path | None = None) -> tuple[str, list[str]]:
-    """The whole notices text, and the list of distributions nothing is known about."""
+def build_notices(only: set[str] | None = None, root: Path | None = None,
+                  files: list[str] | None = None) -> tuple[str, list[str]]:
+    """The whole notices text, and the list of distributions nothing is known about.
+
+    ``files`` are the places the bundled files come from, to find their conda packages."""
     root = root or Path(__file__).resolve().parent.parent
     entries = installed_entries(only)
+    known = {_norm(e["name"]) for e in entries}
+    entries += [e for e in conda_entries(files or []) if _norm(e["name"]) not in known]
+    entries.sort(key=lambda e: e["name"].lower())
     parts = [_HEADER]
 
     for label, rel in REPO_NOTICES:
