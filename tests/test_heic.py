@@ -276,7 +276,7 @@ def test_the_window_says_what_is_missing_and_retries_with_faces(tmp_path, monkey
     process(case, workers=1, screen=True)
     case.close()
     client = appmod.create_app(case.root).test_client()
-    assert client.get("/api/heic").get_json()["install"].endswith("install:\nthe extension")
+    assert client.get("/api/heic").get_json()["install"].endswith("install what is not there yet:\nthe extension")
     ctx = client.get("/api/context").get_json()
     assert "1 HEIC photo(s) or HEVC video(s) were not decoded" in ctx["region_warning"] and ctx["retryable"] == 1
 
