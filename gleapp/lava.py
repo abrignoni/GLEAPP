@@ -45,7 +45,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import (__version__, archive, basemaps, categories, exocache, hashstore, imaging,
-               provenance, stash, staticmap, timeutil, vicdetails)
+               plistmedia, provenance, stash, staticmap, timeutil, vicdetails)
 from .case import Case
 # The two helpers that decide what a report may say about where a file lived.
 # Shared rather than re-derived: they are the rule, not a formatting detail.
@@ -553,12 +553,13 @@ def _stage_media(case: Case, writer: "_Writer", rows: list[dict], *,
             continue
         record = records.get(row.get("source") or "")
         try:
-            with archive.local_copy(case.root, record, row) as local:
-                if writer.add_item(media_id, local, source_path=source_path,
+            with (archive.local_copy(case.root, record, row) as local,
+                  plistmedia.opened(case.root, row, local) as shown):
+                if writer.add_item(media_id, shown, source_path=source_path,
                                    created_at=row.get("ctime"),
                                    updated_at=row.get("mtime")):
                     resolved[row["id"]] = media_id
-        except archive.ArchiveUnavailable as exc:
+        except (archive.ArchiveUnavailable, plistmedia.Unavailable) as exc:
             unavailable[row["id"]] = str(exc)
     if progress:
         progress(len(rows), len(rows))
@@ -663,6 +664,7 @@ def _artifact_media_files(writer: "_Writer", rows: list[dict], media: dict[int, 
         ("Modified Timestamp", "datetime"), ("Created Timestamp", "datetime"),
         ("Accessed Timestamp", "datetime"), RECORDED_LABEL, "Capture Time",
         "File Name", "Path", "Also Under", "Source", "How Recovered", "App Cache",
+        "Property List",
         ("Media", "media"),
         "Kind", "Category", "Flags", "Reviewed By", "Examiner Notes",
         ("Size", "integer"), "Dimensions", "Duration", "Camera",
@@ -685,6 +687,7 @@ def _artifact_media_files(writer: "_Writer", rows: list[dict], media: dict[int, 
             row.get("source") or "",
             _origin_label(row),
             exocache.describe(row),
+            plistmedia.describe(row),
             writer.reference(media.get(row["id"]), name, row.get("disp_name") or ""),
             row.get("kind") or "", row.get("category_label") or "", row.get("flags") or "",
             row.get("reviewed_by") or "", row.get("notes") or "",
@@ -1607,7 +1610,14 @@ _MEDIA_NOTES = (
     "partial, or stops at a gap. The pieces are joined in order from the start of the "
     "item until the first gap, and pieces after a gap are not joined; the pieces "
     "themselves stay in the case as containers. The last-written-or-read time is the "
-    "one ExoPlayer put in the piece's name, from the device's clock."
+    "one ExoPlayer put in the piece's name, from the device's clock. Property List is "
+    "filled only for a file named as a picture or video that is a property list with a "
+    "picture, a video, a sound track or a piece of a video inside it. Dimensions, "
+    "Duration, Perceptual Hash, Camera, Faces, Skin Ratio and any location are then read "
+    "from what is inside. Capture Time is too, unless the row already had a date. Media is "
+    "what is inside, except for a piece, where Media is the list itself. The column gives "
+    "the size and SHA-256 of what is inside. Path, Size, MD5, SHA1 and SHA256 are of the "
+    "list, and Content Credentials and AI Declared are read from the list."
 )
 
 

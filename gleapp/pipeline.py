@@ -10,6 +10,7 @@ fully processed are skipped unless ``force=True``.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import sqlite3
@@ -23,7 +24,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import archive, dedupe, detect, exocache, hashdb, imaging, lzc, nested, winsearch  # noqa: F401  (imaging: decoder setup)
+from . import archive, dedupe, detect, exocache, hashdb, imaging, lzc, nested, plistmedia, winsearch  # noqa: F401  (imaging: decoder setup)
 from .case import Case, Source
 from .hashing import crypto_hashes, perceptual_hashes
 from .ingest import VIDEO_EXTS, _head, classify, is_document, scan, sniff_kind
@@ -306,6 +307,7 @@ def _process_one_at(thumb_dir, row, local: str, *, force: bool, keyframes: int,
     faces_detected: list[dict] = []
     heic: str | None = None
     trouble: str | None = None
+    inner: Path | None = None        # what was taken out of a property list
     try:
         # A Project VIC import supplies the hashes the exporting tool recorded, and
         # those are trusted rather than recomputed. Which hashes arrive is up to the
@@ -335,6 +337,17 @@ def _process_one_at(thumb_dir, row, local: str, *, force: bool, keyframes: int,
             Path(decode_path).write_bytes(edata)
             kind = ekind
             upd["kind"] = ekind
+        elif kind in ("image", "video") and plistmedia.is_property_list(local):
+            # Named as a picture or video, and the file is a property list with one
+            # inside it. The hashes above are the list's, and stay the row's.
+            found = plistmedia.read(local)
+            upd.update(plistmedia.cleared(row), inside_info=found.info)
+            if found.error:
+                return {"id": fid, "status": "error", "keyframes": [],
+                        "fields": {**upd, "error": found.error}}
+            inner = plistmedia.write_copy(Path(thumb_dir).parent / archive.TMP_DIR, fid, found)
+            decode_path = str(inner)
+            kind = upd["kind"] = found.kind
         elif kind == "archive":
             # A real .zip / .tar / .gz container: its media members were pulled
             # out and registered separately (gleapp/nested.py). Nothing here to
@@ -442,7 +455,7 @@ def _process_one_at(thumb_dir, row, local: str, *, force: bool, keyframes: int,
         return {"id": fid, "status": "ok", "fields": upd, "keyframes": kfs,
                 "faces_detected": faces_detected, "heic": heic is not None}
     except Exception as exc:  # noqa: BLE001 - record and continue
-        err = imaging.describe_failure(local, exc)
+        err = imaging.describe_failure(inner or local, exc)
         # the source tool tells us when its own carve was incomplete
         on = (row["orig_name"] if "orig_name" in keys else "") or ""
         if ("_partial" in on or "_embedded_" in on) and not isinstance(exc, imaging.NoHevcDecoder):
@@ -457,6 +470,10 @@ def _process_one_at(thumb_dir, row, local: str, *, force: bool, keyframes: int,
             "fields": {**upd, "error": err},
             "keyframes": [],
         }
+    finally:
+        if inner is not None:
+            with contextlib.suppress(OSError):
+                inner.unlink()
 
 
 def _screen_one(thumb_dir: Path, row) -> dict:
@@ -667,9 +684,10 @@ def _add_video_metadata(upd: dict, path: str, existing_dt) -> None:
 
 
 def _video_result_to_payload(row, res: dict | None, *, screen: bool,
-                             local: str | None = None) -> dict:
+                             local: str | None = None, inner: str | None = None) -> dict:
     """``local`` is where the bytes were read from, when that is not the registered
-    path (a reference-mode archive row)."""
+    path (a reference-mode archive row). ``inner`` is the video that was decoded, when
+    it was taken out of the row's file: the hashes are of the file, the rest is of it."""
     fid = row["id"]
     keys = row.keys()
     src = local or row["path"]
@@ -684,6 +702,7 @@ def _video_result_to_payload(row, res: dict | None, *, screen: bool,
             err = imaging.scrub_local_paths(str(exc), row["path"]) or type(exc).__name__
             return {"id": fid, "status": "error",
                     "fields": {**upd, "error": err[:300]}, "keyframes": []}
+    src = inner or src
     # read first: a clip that will not decode still has its location
     _add_video_metadata(upd, src, existing_dt)
     if res is None:
@@ -718,6 +737,26 @@ def _video_result_to_payload(row, res: dict | None, *, screen: bool,
     return {"id": fid, "status": "ok", "fields": upd, "keyframes": kfs}
 
 
+def _inner_videos(case: Case, by_local: dict) -> tuple[dict, list]:
+    """The videos of a batch that sit inside a property list: ``path -> (copy to decode,
+    inside_info)``, and the paths of the lists that hold no whole video."""
+    inside: dict[str, tuple[Path, str]] = {}
+    other: list[str] = []
+    for p, r in by_local.items():
+        if not plistmedia.is_property_list(p):
+            continue
+        try:
+            found = plistmedia.read(p)
+            if found.kind == "video" and not found.error:
+                inside[p] = (plistmedia.write_copy(case.root / archive.TMP_DIR, r["id"], found),
+                             found.info)
+                continue
+        except OSError:
+            pass                       # _process_one_at says what went wrong
+        other.append(p)
+    return inside, other
+
+
 def _process_videos(case: Case, vids, *, force, keyframes, screen, workers, write):
     from .media import extract_videos_batch
 
@@ -744,12 +783,30 @@ def _process_videos(case: Case, vids, *, force, keyframes, screen, workers, writ
         # dropped after; the child process reads whatever path it is handed.
         with archive.local_copies(case.root, recs, rows) as (local, failed):
             by_local = {str(local[r["id"]]): r for r in rows if r["id"] in local}
-            results = extract_videos_batch(list(by_local), case.thumb_dir, count=keyframes,
-                                           screen=screen) if by_local else {}
+            inside, other = _inner_videos(case, by_local)
+            try:
+                decode = {p: str(inside[p][0]) if p in inside else p
+                          for p in by_local if p not in other}
+                results = extract_videos_batch(list(decode.values()), case.thumb_dir,
+                                               count=keyframes, screen=screen) if decode else {}
+                done = []
+                for p, d in decode.items():
+                    res = _video_result_to_payload(by_local[p], results.get(d), screen=screen,
+                                                   local=p, inner=d if p in inside else None)
+                    if p in inside:
+                        res["fields"] = {**plistmedia.cleared(by_local[p]), **res["fields"],
+                                         "inside_info": inside[p][1]}
+                    done.append(res)
+            finally:
+                for copy, _info in inside.values():
+                    with contextlib.suppress(OSError):
+                        copy.unlink()
+            # a property list with a picture in it, or with nothing to draw
+            done += [_process_one_at(case.thumb_dir, by_local[p], p, force=force,
+                                     keyframes=keyframes, screen=screen) for p in other]
             with lock:
-                for p, r in by_local.items():
-                    write(_video_result_to_payload(r, results.get(p), screen=screen,
-                                                   local=p))
+                for res in done:
+                    write(res)
                 for r in rows:
                     if r["id"] in failed:
                         rec = recs.get(r["source"])
@@ -864,6 +921,9 @@ def process(
             stats.errors += 1
         if res["fields"]:
             case.db.update_file(res["id"], **res["fields"])
+        if "inside_info" in res["fields"] and not res["keyframes"]:
+            # a property list with nothing to draw keeps no frame an earlier version drew
+            case.db.conn.execute("DELETE FROM keyframes WHERE file_id=?", (res["id"],))
         if res["keyframes"]:
             # ON DELETE CASCADE on faces.keyframe_id drops that key frame's
             # own faces along with it - nothing stale is left behind

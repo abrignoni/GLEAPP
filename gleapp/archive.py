@@ -3145,6 +3145,20 @@ def local_copy(case_root: Path, rec: dict | None, row):
 
 
 @contextlib.contextmanager
+def in_use(path: Path):
+    """Keep ``clear_tmp`` off a temporary file for the length of the block."""
+    with _INUSE_LOCK:
+        _INUSE[str(path)] = _INUSE.get(str(path), 0) + 1
+    try:
+        yield
+    finally:
+        with _INUSE_LOCK:
+            _INUSE[str(path)] -= 1
+            if _INUSE[str(path)] <= 0:
+                del _INUSE[str(path)]
+
+
+@contextlib.contextmanager
 def local_copies(case_root: Path, recs: dict[str, dict], rows):
     """``(paths, failed)`` for a batch of rows: ``id -> Path`` for each row whose bytes
     are available for the block, ``id -> reason`` for each that could not be produced."""

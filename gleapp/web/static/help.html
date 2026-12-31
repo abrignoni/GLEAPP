@@ -418,7 +418,7 @@ number key, context menu, details pane) applies to the whole selection.</p>
 <p>A field appears only when the file has a value for it.</p>
 <table>
   <tr><th>Group</th><th>Fields</th></tr>
-  <tr><td><strong>Identity</strong></td><td>Source, Type, Original name, File path, Also under, App cache, Stored at, MIME</td></tr>
+  <tr><td><strong>Identity</strong></td><td>Source, Type, Original name, File path, Also under, App cache, Property list, Stored at, MIME</td></tr>
   <tr><td><strong>File</strong></td><td>Size, Dimensions, Duration, Camera</td></tr>
   <tr><td><strong>Dates</strong></td><td>Captured (EXIF, camera local), FS created, FS written, FS accessed, Recorded (as stored, no zone). See &sect;3.</td></tr>
   <tr><td><strong>Project&nbsp;VIC</strong></td><td>MediaID, record MediaID, series, tags, flags. <strong>VIC Exif, as recorded</strong> opens a collapsed list of the Exif the VIC record carries, shown as text. It is not the file's own metadata.</td></tr>
@@ -1222,6 +1222,24 @@ gleapp stash --clear</code></pre>
   suffix).</li>
   <li><strong>Snapchat <code>LZC</code> bundles</strong>: Zstandard containers;
   the embedded image or video is extracted to <code>extracted/</code> and shown.</li>
+  <li><strong>Property lists with a video or picture inside</strong>: an iPhone app can
+  keep a cached video under a video's name while the file is a binary property list that
+  holds it (seen in Facebook's video cache). For a file named as a picture or video that
+  turns out to be such a list, GLEAPP shows what is inside where that can be drawn or
+  played. The entry stays the file in the evidence: its name, path, size, MD5, SHA1 and
+  SHA256 are the list's. The <em>Property list</em> line in the details pane, the
+  report, the CSV/JSON export (<code>inside_info</code>) and LAVA says so and gives the
+  size and SHA-256 of the inner file, the length the list states under
+  <code>TOTAL_VIDEO_LENGTH</code> and, when the list holds more than one, how many (the
+  largest video is the one shown). The media inside is often only the first part of the
+  video, so there may be few key frames. Many lists hold a sound track and no picture
+  track, and the error text says so. It also says when there is only a piece without its
+  header or a header without picture data, when the list could not be read, and when it
+  holds nothing GLEAPP reads. MD5, SHA1 and SHA256 hash lists are matched on the list's
+  hashes, not on the inner file's; a perceptual hash is that of the picture or video
+  inside. In a case made with an earlier version, run processing again to read them;
+  <code>gleapp process --force</code> also redoes the few that the earlier version drew
+  a false picture of.</li>
   <li><strong>Archives found inside a source</strong>: see the next section.</li>
   <li><strong>ExoPlayer media caches</strong>: the pieces an Android app's video cache
   splits a video into are joined back into one file; see below.</li>

@@ -672,6 +672,7 @@ gleapp/
   media.py      thumbnails, video probe + key-frame extraction (OpenCV)
   imaging.py    decode/transcode: Pillow + HEIF, iOS KTX textures (LZFSE/AAPL)
   lzc.py        Snapchat LZC (Zstandard) container unpacking
+  plistmedia.py a video or picture an app kept inside a property list
   nested.py     expand a .zip / .tar / .gz found inside a source
   detect.py     YuNet face detection + skin-tone screening (pluggable)
   hashdb.py     known-hash list import + matching (case sets)
