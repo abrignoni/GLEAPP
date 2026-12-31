@@ -2237,8 +2237,6 @@ def test_projectvic_export_roundtrip(tmp_path, evidence):
 def test_videos_are_left_out_of_visual_stacks(tmp_path):
     """A video has the hash of one picture: another clip of the same scene, or a photo of
     it, is not a copy, and a category given to the tile of a stack goes to all of it."""
-    from gleapp import dedupe
-
     c = open_case(tmp_path / "v", create=True, examiner="t")
     try:
         ph, dh = "e25cb8630e78b327", "004026d1d12e4000"
