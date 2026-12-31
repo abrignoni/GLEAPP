@@ -459,7 +459,7 @@ def heic_help() -> str:
     if not lines:
         return ""
     return ("HEIC photos and HEVC videos will get no thumbnail, no similar pictures and no "
-            "faces. Dates, camera and place are still read. To change that, install:\n" + "\n".join(lines))
+            "faces. Dates, camera and place are still read. To change that, install what is not there yet:\n" + "\n".join(lines))
 
 
 def heic_decoder() -> str:
