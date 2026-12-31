@@ -211,6 +211,7 @@ on they bundle no FFmpeg at all.
 Build the macOS app in an environment where OpenCV comes from conda-forge, with its LGPL
 FFmpeg. The packages are listed with their SHA-256 in `packaging/macos/`, one list for each
 kind of Mac (`osx-64.txt` is Intel), and `packaging/macos/lock.py` writes them anew.
+That is done before a release, so that fixes in those packages are taken.
 
 ```bash
 micromamba create -p ./build-env -f packaging/macos/osx-arm64.txt

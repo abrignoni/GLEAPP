@@ -74,6 +74,13 @@ needs a CI leg on an ARM runner (the release's asset name already carries the
 architecture); check that runner's availability and billing for this repository's visibility before adding it. Windows and macOS ship
 `packaging/gleapp.ico` and `packaging/gleapp.icns`.
 
+## Before a release: the packages of the macOS builds
+
+The macOS builds install the conda-forge packages listed in `packaging/macos/`, by address and
+SHA-256, and nothing newer, security fixes included. Before a release run
+`python packaging/macos/lock.py <micromamba>` on a Mac, read the diff of the two lists and land
+it through a pull request, whose test builds try both Macs.
+
 ## Windows signing with Azure
 
 Windows is signed with the owner's Azure account: signing account `leappsigning`,
