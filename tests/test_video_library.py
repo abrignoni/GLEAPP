@@ -1,5 +1,6 @@
 """What packaging/video_library/check_download.py accepts in a finished download."""
 import hashlib
+import subprocess
 import sys
 from pathlib import Path
 
@@ -10,6 +11,7 @@ sys.path.insert(0, str(ROOT / "packaging" / "video_library"))
 sys.path.insert(0, str(ROOT / "tools"))
 import check_download                                        # noqa: E402  pylint: disable=wrong-import-position
 import install                                               # noqa: E402  pylint: disable=wrong-import-position
+import library                                               # noqa: E402  pylint: disable=wrong-import-position
 import make_notices                                          # noqa: E402  pylint: disable=wrong-import-position
 
 OURS = b"\x7fELF" + check_download.CODECS + b" ours"
@@ -59,3 +61,20 @@ def test_every_line_of_files_txt_is_complete():
     for kind, (url, name, theirs, ours) in pins.items():
         assert url.startswith("https://github.com/abrignoni/gleapp-video-library/releases/download/")
         assert name.startswith(kind) and theirs and len(ours) == 64, kind
+
+
+@pytest.mark.parametrize("code, out, err, there", [
+    (0, "True", "", True),
+    (0, "False", "Could not find decoder for codec_id=27", False),
+    (3221225477, "", "Could not open codec aac_fixed, error: -22", True),
+    (3221225477, "", "", None),
+    (1, "", "No module named cv2", None)])
+def test_a_crash_is_no_answer_unless_opencv_said_something_first(monkeypatch, code, out, err, there):
+    # pylint: disable=protected-access
+    monkeypatch.setattr(library.subprocess, "run",
+                        lambda *a, **k: subprocess.CompletedProcess(a, code, out, err))
+    if there is None:
+        with pytest.raises(SystemExit, match="gave no answer"):
+            library._ask_opencv("x")
+    else:
+        assert library._ask_opencv("x") is there

@@ -73,9 +73,12 @@ def _ask_opencv(name: str) -> bool:
                        capture_output=True, text=True, errors="replace", timeout=120, check=False,
                        env={**os.environ, "OPENCV_LOG_LEVEL": "ERROR",
                             "OPENCV_FFMPEG_CAPTURE_OPTIONS": f"video_codec;{name}"})
-    if r.returncode or r.stdout.strip() not in ("True", "False"):
-        raise SystemExit(f"OpenCV gave no answer about {name}: {r.returncode} {r.stderr[-300:]}")
-    return "Could not find decoder" not in r.stderr
+    if "Could not find decoder" in r.stderr:
+        return False
+    # with some decoders OpenCV crashes after it has said that this one does not open the video
+    if r.stdout.strip() in ("True", "False") or "Could not open codec" in r.stderr:
+        return True
+    raise SystemExit(f"OpenCV gave no answer about {name}: {r.returncode} {r.stderr[-300:]}")
 
 
 def codecs(path: Path | None = None, names: list[str] | None = None) -> dict[str, list[str]]:
