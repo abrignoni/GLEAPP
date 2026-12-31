@@ -1119,8 +1119,16 @@ def _damage_text(why: str, share: float | None = None) -> str:
     return f"{DAMAGED_PICTURE}{why}, {much} of the picture is in it."
 
 
-# Starts with the byte that makes an FF before it picture data; holds no FF itself
-_OTHER_END = bytes(1) + bytes(i * 73 % 251 for i in range(1, 4096)) + b"\xff\xd9"
+# Starts with the byte that makes an FF before it picture data, and holds no FF
+_OTHER_DATA = bytes(1) + bytes(i * 73 % 251 for i in range(1, 4096))
+
+
+def _other_end(data: bytes) -> bytes:
+    """An ending that is no picture data of this JPEG. A decoder that waits for a restart
+    marker skips everything up to it, so the one that comes next is in it."""
+    marks = re.findall(rb"\xff([\xd0-\xd7])", data[data.rfind(b"\xff\xda"):])
+    due = 0xD0 + ((marks[-1][0] + 1) % 8 if marks else 0)
+    return _OTHER_DATA + bytes((0xFF, due)) + _OTHER_DATA + b"\xff\xd9"
 
 
 # two decodes of a picture above this are made at an eighth, for the memory they take
@@ -1133,7 +1141,7 @@ def _two_endings(data: bytes) -> tuple[bool, float]:
     never gets to them. So can be one that lacks its last few bytes, or, compared at an
     eighth, one that lacks fine detail."""
     drawn = []
-    for end in (b"\xff\xd9", _OTHER_END):
+    for end in (b"\xff\xd9", _other_end(data)):
         im = JpegImagePlugin.JpegImageFile(io.BytesIO(data + end))
         line = 8 * max(la[2] for la in im.layer)       # the height of a line of blocks
         if im.width * im.height > _WHOLE_TWICE:
@@ -1154,7 +1162,7 @@ def _scans_and_end(data: bytes) -> tuple[bool, bool]:
     whether its end mark follows them. One cut exactly between two scans has nothing else
     to show it, and other data can stand behind the end mark."""
     left: dict[int, dict[int, int]] = {}     # color: value: bits that are still to come
-    at, ended = 2, False
+    at, ended, in_steps = 2, False, False
     while found := re.compile(rb"\xff([^\x00\x01\xd0-\xd8\xff])", re.S).search(data, at):
         code, at = found[1][0], found.end()
         if code == 0xD9:
@@ -1165,9 +1173,11 @@ def _scans_and_end(data: bytes) -> tuple[bool, bool]:
         if len(body) < length - 2:
             return False, False
         if 0xC0 <= code <= 0xCF and code not in (0xC4, 0xC8, 0xCC):
+            in_steps = code & 3 == 2         # progressive
             left = {body[6 + 3 * n]: dict.fromkeys(range(64), 99) for n in range(body[5])}
         elif code == 0xDA:
-            first, last, bits = body[-3:]
+            # the other kinds have it all in one scan; some programs write zeros here then
+            first, last, bits = body[-3:] if in_steps else (0, 63, 0)
             for n in range(body[0]):
                 left[body[1 + 2 * n]].update(dict.fromkeys(range(first, last + 1), bits & 15))
         at += length

@@ -86,6 +86,29 @@ def test_a_jpeg_cut_exactly_between_two_scans_has_a_note(tmp_path):
         assert _note(tmp_path, "a.jpg", data[:cut]).startswith(CUT)
 
 
+@pytest.mark.parametrize("how", [{"restart_marker_rows": 1}, {"restart_marker_blocks": 1},
+                                 {"restart_marker_blocks": 60},      # few: the last is number 6
+                                 {"restart_marker_rows": 1, "progressive": True}])
+def test_a_jpeg_cut_exactly_before_a_restart_marker_has_a_note(tmp_path, how):
+    data = _picture(format="JPEG", **how)
+    marks = [at for at in range(data.index(b"\xff\xda"), len(data))
+             if data[at] == 0xFF and 0xD0 <= data[at + 1] <= 0xD7]
+    assert len(marks) > 6
+    for at in marks[::len(marks) // 15 + 1] + marks[-8:]:
+        assert _note(tmp_path, "a.jpg", data[:at]).startswith(CUT), at
+
+
+def test_a_scan_header_that_names_no_values(tmp_path):
+    """Some programs write zeros where a JPEG that is not progressive has 0 to 63."""
+    data = _picture(format="JPEG", restart_marker_blocks=4)
+    at = data.index(b"\xff\xda")
+    at += 2 + int.from_bytes(data[at + 2:at + 4], "big")
+    assert data[at - 3:at] == b"\0\x3f\0"
+    data = data[:at - 3] + bytes(3) + data[at:]
+    assert _note(tmp_path, "a.jpg", data) is None
+    assert _note(tmp_path, "a.jpg", data[:-2]) == imaging.NO_END_MARK
+
+
 @pytest.mark.parametrize("size", [(4000, 16), (4000, 8), (900, 60)])
 def test_a_low_picture_is_measured_along_its_lines(tmp_path, size):
     out = io.BytesIO()
