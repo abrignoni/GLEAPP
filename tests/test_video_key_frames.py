@@ -284,6 +284,77 @@ def test_other_videos_are_decoded_by_opencv(tmp_path):
     assert len(got["frames"]) == 4 and got["error"] == ""
 
 
+# Two video tracks, HEVC first and the other marked as the default one, which is what the raw
+# mode of OpenCV reads: 4 seconds of FFmpeg's test picture (testsrc2, 160x120, 10 a second, a
+# key frame each second for HEVC), each track encoded alone and joined with
+#   ffmpeg -i hevc.mp4 -i av1.mp4 -map 0:v -map 1:v -c copy -disposition:v:0 0 -disposition:v:1 default
+TWO = pytest.mark.parametrize("name", ["two-hevc-first-av1.mp4", "two-hevc-first-av1.mkv",
+                                       "two-hevc-first-h264-onekey.mp4"])
+
+
+@TWO
+@pytest.mark.parametrize("keep", [64 << 20, 1])
+def test_a_first_hevc_track_is_drawn_when_the_default_one_is_not(tmp_path, monkeypatch, name, keep):
+    def opencv(*_a, **_k):
+        raise AssertionError("OpenCV was asked to decode it")
+    monkeypatch.setattr(media, "extract_keyframes", opencv)
+    monkeypatch.setattr(keyframes, "KEEP", keep)
+    before = (FIXTURES / name).read_bytes()
+    got = media.extract_video(FIXTURES / name, tmp_path / "t", count=6)
+    assert [round(ts) for ts, _n, _im in got["frames"]] == [0, 1, 2, 3]
+    assert all(im.size == (160, 120) for _t, _n, im in got["frames"])
+    assert len({im.tobytes() for _t, _n, im in got["frames"]}) == 4
+    assert got["error"] == "" and got["info"]["width"] == 160
+    assert (FIXTURES / name).read_bytes() == before
+
+
+@TWO
+def test_a_first_hevc_track_without_a_decoder_says_so(tmp_path, monkeypatch, name):
+    monkeypatch.setattr(heicreader, "_helper", _None())
+    got = media.extract_video(FIXTURES / name, tmp_path / "t", count=6)
+    assert got["frames"] == [] and got["error"] == imaging.NOT_DECODED
+
+
+def test_only_a_first_hevc_track_hides_the_others(tmp_path):
+    hide = keyframes._other_tracks              # pylint: disable=protected-access
+    mp4 = (FIXTURES / "two-hevc-first-av1.mp4").read_bytes()
+    # the same file with the names of its tracks changed over
+    other = mp4.replace(b"hev1", b"xxxx").replace(b"av01", b"hev1").replace(b"xxxx", b"av01")
+    assert other != mp4 and hide(str(_write(tmp_path, other))) == {}
+    for name in ("keys-hevc.mp4", "keys-h264.mp4", "flash.flv"):
+        assert hide(str(FIXTURES / name)) == {}
+    for name in ("two-hevc-first-av1.mp4", "two-hevc-first-av1.mkv"):
+        whole = (FIXTURES / name).read_bytes()
+        assert len(hide(str(FIXTURES / name))) == 1
+        for end in (0, 3, 5, 40, 300, 700, len(whole) // 2):          # cut anywhere, it is no error
+            hide(str(_write(tmp_path, whole[:end])))
+    nested = b"\x1a\x45\xdf\xa3\x80" + b"\x18\x53\x80\x67\xff" * 5000
+    assert hide(str(_write(tmp_path, nested))) == {}
+
+
+def test_the_index_is_given_without_the_hidden_tracks():
+    # pylint: disable=protected-access
+    path = str(FIXTURES / "two-hevc-first-av1.mp4")
+    whole = keyframes._index(path)[0]
+    with keyframes._Hiding(path, keyframes._other_tracks(path)) as f:
+        left = f.index()
+    assert [k for k, _b in keyframes._boxes(whole)].count(b"trak") == 2
+    assert [k for k, _b in keyframes._boxes(left)] == [
+        k for i, (k, _b) in enumerate(keyframes._boxes(whole))
+        if k != b"trak" or i == [n for n, _b in keyframes._boxes(whole)].index(b"trak")]
+    assert b"hev1" in left and b"av01" not in left
+
+
+def test_a_file_read_with_bytes_hidden_is_otherwise_the_same(tmp_path):
+    path = _write(tmp_path, bytes(range(100)))
+    want = bytes(range(10)) + b"free" + bytes(range(14, 99)) + b"\x11"
+    f = keyframes._Hiding(str(path), {10: b"free", 99: b"\x11"})     # pylint: disable=protected-access
+    with f:
+        for size in (-1, 1, 3, 7, 11, 100):
+            f.seek(0)
+            assert b"".join(iter(lambda n=size: f.read(n), b"")) == want
+
+
 def test_a_slow_drive_gets_time_for_a_large_video(tmp_path, monkeypatch):
     path = _write(tmp_path, b"")
     monkeypatch.setattr(media.os.path, "getsize", lambda _p: 8_000_000_000)

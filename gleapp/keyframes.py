@@ -199,7 +199,13 @@ def _boxes(b: bytes) -> list[tuple[bytes, bytes]]:
 def _index(path: str) -> tuple[bytes, bool]:
     """The index (moov) of an MP4/MOV, and whether the file ends before a box does.
     (b"", False) for other kinds."""
-    moov, cut = b"", False
+    moov, _place, cut = _find_index(path)
+    return moov, cut
+
+
+def _find_index(path: str) -> tuple[bytes, int, bool]:
+    """``_index``, with the place in the file where the index starts."""
+    moov, place, cut = b"", 0, False
     try:
         with open(path, "rb") as fh:
             end, at = os.path.getsize(path), 0
@@ -209,7 +215,7 @@ def _index(path: str) -> tuple[bytes, bool]:
                 size, kind = struct.unpack(">I4s", head[:8])
                 skip = 8
                 if at == 0 and kind not in _FIRST:
-                    return b"", False
+                    return b"", 0, False
                 if size == 1:
                     size, skip = struct.unpack(">Q", head[8:16])[0], 16
                 if size == 0:
@@ -217,13 +223,14 @@ def _index(path: str) -> tuple[bytes, bool]:
                 if size < skip:
                     break
                 if kind == b"moov":
-                    fh.seek(at + skip)
+                    place = at + skip
+                    fh.seek(place)
                     moov = fh.read(min(size - skip, 64 << 20))
                 at += size
                 cut = at > end and kind.isalnum()
     except (OSError, struct.error):
         pass
-    return moov, cut
+    return moov, place, cut
 
 
 def _position(moov: bytes) -> tuple[int, Image.Transpose | None]:
@@ -296,6 +303,127 @@ def _own_settings(path: str, joined: tuple, packets: dict[int, bytes]) -> dict[i
     return out
 
 
+# ---- a first HEVC track that OpenCV passes over ------------------------------
+
+class _Hiding(io.BufferedIOBase):
+    """The file with a few bytes read differently, ``{place: bytes}``. Nothing is written."""
+
+    def __init__(self, path: str, shown: dict[int, bytes]):
+        super().__init__()
+        self.path, self.places = path, sorted(shown)
+        self._fh, self._shown = open(path, "rb"), shown    # pylint: disable=consider-using-with
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def seek(self, offset, whence=0):
+        return self._fh.seek(offset, whence)
+
+    def tell(self):
+        return self._fh.tell()
+
+    def read(self, size=-1):
+        at, data = self._fh.tell(), self._fh.read(size)
+        for place, new in self._shown.items():
+            a, b = max(place, at), min(place + len(new), at + len(data))
+            if a < b:
+                data = data[:a - at] + new[a - place:b - place] + data[b - at:]
+        return data
+
+    def close(self):
+        self._fh.close()
+        super().close()
+
+    def index(self) -> bytes:
+        """The index of an MP4/MOV (see ``_index``) without the tracks that are hidden."""
+        moov, start, _cut = _find_index(self.path)
+        for place in reversed(self.places if moov else []):
+            i = place - 4 - start
+            moov = moov[:i] + moov[i + int.from_bytes(moov[i:i + 4], "big"):]
+        return moov
+
+
+def _other_tracks_mp4(path: str) -> dict[int, bytes]:
+    """See ``_other_tracks``. The box of each other video track is read as an empty one."""
+    moov, start, _cut = _find_index(path)
+    tracks, i = [], 0
+    while i + 8 <= len(moov):
+        size, kind = struct.unpack(">I4s", moov[i:i + 8])
+        if size < 8:
+            break
+        media = dict(_boxes(dict(_boxes(moov[i + 8:i + size])).get(b"mdia", b""))) \
+            if kind == b"trak" else {}
+        if media.get(b"hdlr", b"")[8:12] == b"vide":
+            entry = moov.find(b"stsd", i, i + size)
+            tracks.append((i, moov[entry + 16:entry + 20] if entry >= 0 else b""))
+        i += size
+    if len(tracks) < 2 or tracks[0][1] not in HEVC:
+        return {}
+    return {start + i + 4: b"free" for i, _code in tracks[1:]}
+
+
+def _ebml(b: bytes, i: int, *, ident: bool = False) -> tuple[int, int, bool]:
+    """A number of a Matroska file at ``i``: its value, where it ends, and whether it says
+    "size not known". An element's name (``ident``) keeps its length mark."""
+    n = 9 - b[i].bit_length()
+    if n > 8 or i + n > len(b):
+        raise ValueError("not a Matroska number")
+    v, most = int.from_bytes(b[i:i + n], "big"), (1 << 7 * n) - 1
+    return v if ident else v & most, i + n, v & most == most
+
+
+def _other_tracks_mkv(path: str) -> dict[int, bytes]:
+    """See ``_other_tracks``. Each other video track is read as subtitles: with the track
+    gone altogether FFmpeg gives fewer packets of the first one."""
+    with open(path, "rb") as fh:
+        b = fh.read(4 << 20)                      # the tracks come before the pictures
+    tracks: list[tuple[int, bytes]] = []
+
+    def walk(i: int, end: int) -> None:
+        while i + 2 <= end:
+            kind, i, _ = _ebml(b, i, ident=True)
+            size, i, open_end = _ebml(b, i)
+            stop = end if open_end else min(i + size, end)
+            if kind in (0x18538067, 0x1654AE6B):           # Segment, Tracks
+                walk(i, stop)
+                if kind == 0x1654AE6B or tracks:
+                    return
+            elif kind == 0xAE:                             # TrackEntry
+                j, video, codec = i, 0, b""
+                while j < stop:
+                    part, j, _ = _ebml(b, j, ident=True)
+                    size, j, _ = _ebml(b, j)
+                    if part == 0x83 and size == 1 and b[j] == 1:    # TrackType, video
+                        video = j
+                    elif part == 0x86:                              # CodecID
+                        codec = b[j:j + size]
+                    j += size
+                if video:
+                    tracks.append((video, codec))
+            i = stop
+
+    if b[:4] == b"\x1a\x45\xdf\xa3":
+        try:
+            walk(0, len(b))
+        except (ValueError, IndexError, RecursionError):
+            return {}
+    if len(tracks) < 2 or not tracks[0][1].startswith(b"V_MPEGH/ISO/HEVC"):
+        return {}
+    return {place: b"\x11" for place, _codec in tracks[1:]}
+
+
+def _other_tracks(path: str) -> dict[int, bytes]:
+    """What to read differently so that OpenCV sees only the first video track of an
+    MP4/MOV or MKV, when that one is HEVC and there are others. {} for any other file."""
+    try:
+        return _other_tracks_mp4(path) or _other_tracks_mkv(path)
+    except (OSError, struct.error, ValueError, IndexError):
+        return {}
+
+
 def mirror(path: str | Path) -> Image.Transpose | None:
     """The mirroring an MP4/MOV asks for, which OpenCV leaves out when it decodes one."""
     return _position(_index(str(path))[0])[1]
@@ -346,10 +474,12 @@ def nearest(keys: list[float], want: list[float]) -> list[int]:
     return out
 
 
-def _packets(path: str, wanted: set[int]) -> dict[int, bytes]:
+def _packets(file: str | _Hiding, wanted: set[int]) -> dict[int, bytes]:
     """The key frames with these numbers, from another pass over the file."""
     out, n = {}, 0
-    cap = cv2.VideoCapture(path, cv2.CAP_FFMPEG, _RAW)
+    if isinstance(file, _Hiding):
+        file.seek(0)
+    cap = cv2.VideoCapture(file, cv2.CAP_FFMPEG, _RAW)
     try:
         while len(out) < len(wanted) and cap.grab():
             if cap.get(cv2.CAP_PROP_LRF_HAS_KEY_FRAME):
@@ -362,14 +492,32 @@ def _packets(path: str, wanted: set[int]) -> dict[int, bytes]:
 
 
 def pictures(path: str | Path, count: int) -> dict | None:
+    """The key frames of a video, see ``_pictures``.
+
+    With several video tracks, the raw mode reads the one FFmpeg takes for the best and a
+    plain open reads the first. A first track that is HEVC is one OpenCV may have no decoder
+    for, so when the best one cannot be drawn here the first is read, the others hidden.
+    """
+    path = str(path)
+    got = _pictures(path, path, count)
+    if got is None and (hide := _other_tracks(path)):
+        # held here until OpenCV let go of it: it crashes when it holds the last reference
+        file = _Hiding(path, hide)
+        try:
+            got = _pictures(path, file, count)
+        finally:
+            file.close()
+    return got
+
+
+def _pictures(path: str, file: str | _Hiding, count: int) -> dict | None:
     """Up to ``count`` key frames of a video, those nearest to evenly spaced places, each
     with its own time. None when OpenCV has to decode the video itself (see
     ``media.extract_keyframes``): the file does not open here, it is neither HEVC nor H.264,
     or it is H.264 with fewer than two key frames or one that cannot be drawn. HEVC is never
     handed back.
     """
-    path = str(path)
-    cap = cv2.VideoCapture(path, cv2.CAP_FFMPEG, _RAW)
+    cap = cv2.VideoCapture(file, cv2.CAP_FFMPEG, _RAW)
     try:
         if not cap.isOpened():
             return None
@@ -399,6 +547,8 @@ def pictures(path: str | Path, count: int) -> dict | None:
         # a plain H.264 or HEVC stream, as a recorder can export it, holds no times
         times, end = [x / fps for x in places], (n - 1) / fps
     moov, cut = _index(path)
+    if isinstance(file, _Hiding):
+        moov = file.index()
     joined = _joined(moov)
     if not hevc and (len(times) < 2 or joined):
         return None
@@ -424,7 +574,7 @@ def pictures(path: str | Path, count: int) -> dict | None:
                         settings[_setting(x)] = x
     out["asked"] = len(chosen)
     if missing := set(chosen) - set(packets):
-        packets.update(_packets(path, missing))
+        packets.update(_packets(file, missing))
     own = _own_settings(path, joined, {i: packets[i] for i in chosen}) if joined else {}
     for i in chosen:
         try:
