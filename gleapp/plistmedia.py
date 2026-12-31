@@ -59,6 +59,9 @@ PIECE = ("Property list with a piece of a video inside it: a stream segment with
 # which one of several is shown
 _ORDER = {"video": 2, "image": 1, "sound": 0}
 
+# in a report or the viewer, before the reason
+NOT_GIVEN = "The file inside the property list could not be taken out"
+
 _PLIST_ERRORS = (plistlib.InvalidFileException, ValueError, TypeError, KeyError, IndexError,
                  OverflowError, RecursionError, MemoryError, struct.error, AttributeError)
 
@@ -220,6 +223,25 @@ def read(path: str | Path) -> Found:
     return Found(kind, _ext(data, kind), data, json.dumps(info), error)
 
 
+class Unavailable(OSError):
+    """The inner file a row records cannot be given now. The text says why."""
+
+
+def _again(row, local: str | Path) -> Found:
+    """The inner file the row records, read once more. Raises ``Unavailable`` when the
+    list cannot be read or holds another file now: the list itself, or another file, is
+    never given in its place."""
+    try:
+        found = read(local)
+    except OSError as exc:
+        raise Unavailable(f"{NOT_GIVEN}: {exc.strerror or type(exc).__name__}") from exc
+    if found.data is None:
+        raise Unavailable(f"{NOT_GIVEN}: {found.error}")
+    if hashlib.sha256(found.data).hexdigest() != _info(row).get("sha256"):
+        raise Unavailable(f"{NOT_GIVEN}: its SHA-256 is not the one recorded in the case")
+    return found
+
+
 def _name(file_id: int, ext: str) -> str:
     # the row id: unique in the case and the same on every run, which the
     # thumbnails, named from this path, rely on
@@ -250,20 +272,22 @@ def has_media(row) -> bool:
 @contextlib.contextmanager
 def opened(case_root: str | Path, row, local: str | Path):
     """``local`` itself, or, for a row whose picture or video sits in a property list,
-    a copy of it that is there for the length of the block. For a report."""
-    if not has_media(row) or not Path(local).is_file():
+    a copy of it that is there for the length of the block. For a report. Raises
+    ``Unavailable`` when that copy cannot be made."""
+    if not has_media(row):
         yield Path(local)
         return
-    found = read(local)
-    if found.data is None:
-        yield Path(local)
-        return
+    found = _again(row, local)
     # a name of its own: a run may have the row's copy under its name at the same time
     tmp = Path(case_root) / archive.TMP_DIR
     dest = tmp / f"inside-{row['id']}-{uuid.uuid4().hex}{found.ext}"
     with archive.in_use(dest):
         try:
-            yield write_copy(tmp, row["id"], found, dest.name)
+            try:
+                write_copy(tmp, row["id"], found, dest.name)
+            except OSError as exc:
+                raise Unavailable(f"{NOT_GIVEN}: {exc.strerror or type(exc).__name__}") from exc
+            yield dest
         finally:
             with contextlib.suppress(OSError):
                 dest.unlink()
@@ -271,7 +295,8 @@ def opened(case_root: str | Path, row, local: str | Path):
 
 def cached(case_root: str | Path, row, local: str | Path) -> Path:
     """The same for the viewer, which reads a video in many requests: a copy under
-    ``<case>/cache/`` that stays until the cache is full."""
+    ``<case>/cache/`` that stays until the cache is full. Raises ``Unavailable`` as
+    ``opened`` does."""
     if not has_media(row):
         return Path(local)
     cache = Path(case_root) / archive.CACHE_DIR
@@ -281,9 +306,7 @@ def cached(case_root: str | Path, row, local: str | Path) -> Path:
             with contextlib.suppress(OSError):
                 os.utime(hit, None)
             return hit
-    found = read(local)
-    if found.data is None:
-        return Path(local)
+    found = _again(row, local)
     dest = write_copy(cache, row["id"], found, name + found.ext)
     archive.evict_cache(cache, keep=dest)
     return dest

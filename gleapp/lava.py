@@ -559,7 +559,7 @@ def _stage_media(case: Case, writer: "_Writer", rows: list[dict], *,
                                    created_at=row.get("ctime"),
                                    updated_at=row.get("mtime")):
                     resolved[row["id"]] = media_id
-        except archive.ArchiveUnavailable as exc:
+        except (archive.ArchiveUnavailable, plistmedia.Unavailable) as exc:
             unavailable[row["id"]] = str(exc)
     if progress:
         progress(len(rows), len(rows))

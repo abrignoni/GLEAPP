@@ -1397,6 +1397,8 @@ def create_app(case_dir: str | None = None, *, native: bool = False) -> Flask:
         if plistmedia.has_media(r):
             try:
                 return plistmedia.cached(C().root, r, local)
+            except plistmedia.Unavailable as exc:
+                abort(410, description=str(exc))
             except OSError as exc:
                 abort(410, description=exc.strerror or type(exc).__name__)
         ex_dir = C().root / "extracted"

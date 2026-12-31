@@ -250,6 +250,48 @@ def test_the_lava_report_holds_the_inner_file(case, media, files, tmp_path):
     assert _left(case, archive.TMP_DIR) == []
 
 
+@pytest.mark.parametrize("how", ["read", "write", "damaged", "other", "gone"])
+def test_the_list_is_never_given_for_what_is_inside(how, files, media, tmp_path, monkeypatch):
+    names = ("one.mp4", "picture.jpg", "sound.mp4")
+    ev = tmp_path / "ev"
+    ev.mkdir()
+    for n in names:
+        (ev / n).write_bytes(files[n])
+    c = open_case(tmp_path / "case", create=True)
+    ingest_sources(c, [Source("ev", str(ev), include_other=True)])
+    process(c, workers=1, similar=False)
+
+    def fail(*_a, **_k):
+        raise OSError(28, "No space left on device", str(ev))
+    if how in ("read", "write"):
+        monkeypatch.setattr(plistmedia, "read" if how == "read" else "write_copy", fail)
+    for n in names:
+        if how == "damaged":
+            (ev / n).write_bytes(files[n][:-40])
+        elif how == "other":
+            (ev / n).write_bytes(_keyed(media["bigger"]) if n == "one.mp4" else media["jpg"]
+                                 if n == "picture.jpg" else _keyed(_sound() + bytes(8)))
+        elif how == "gone":
+            (ev / n).unlink()
+
+    out = tmp_path / "out"
+    out.mkdir()
+    page = report.export_html(c, out / "r.html", full_images=True,
+                              full_videos=True).read_text(encoding="utf-8")
+    assert page.count(plistmedia.NOT_GIVEN) == 3 and "open what is inside" not in page
+    now = {_sha(p.read_bytes()) for p in ev.iterdir()} | {_sha(files[n]) for n in names}
+    assert not now & {_sha(p.read_bytes()) for p in out.rglob("*") if p.is_file()}
+    lava.export_lava(c, tmp_path / "lava")
+    assert not now & {_sha(p.read_bytes()) for p in (tmp_path / "lava").rglob("*") if p.is_file()}
+    from gleapp.web.app import create_app       # looked up here: see conftest
+    client = create_app(str(c.root)).test_client()
+    for n in names:
+        got = client.get(f"/media/{_row(c, n)['id']}")
+        assert got.status_code == 410 and str(tmp_path).encode() not in got.data
+    assert str(ev) + ": " not in page and _left(c, archive.TMP_DIR) == []
+    c.close()
+
+
 def test_what_an_earlier_version_took_the_list_for_is_cleared(files, tmp_path):
     (tmp_path / "ev").mkdir()
     for name in ("sound.mp4", "nothing.mp4", "piece.m4v", "one.mp4"):

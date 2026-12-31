@@ -1195,13 +1195,19 @@ def _copy_full_size(case: Case, d: dict, media_dir: Path, *, want_video: bool,
                 local = stack.enter_context(archive.local_copy(case.root, rec, d))
             except archive.ArchiveUnavailable:
                 local = None
-        # a picture or video inside a property list: the copy is of that one
+        # a picture or video inside a property list: the copy is of that one, and without
+        # it there is none. A video's key frame is in the case and can still be opened.
         inside = None
         if plistmedia.has_media(d):
-            with contextlib.suppress(OSError):
+            try:
                 inside = stack.enter_context(
                     plistmedia.opened(case.root, d, local or Path(d["path"])))
                 local = inside
+            except plistmedia.Unavailable as exc:
+                d["inside_missing"] = str(exc)          # for the card
+                if not is_video:
+                    return "", ""
+                want_video = False
         src = _view_source(case, d, local)
         suffix = (inside.suffix if inside is not None
                   else _copy_suffix(d, src, local) if src.is_file() else "")
@@ -1330,6 +1336,9 @@ def _card_html(case: Case, d: dict, keys: list[str], thumb_root: Path,
         parts.append(f"<div class='f'><span class='k'>Full size</span><span class='v'>"
                      f"<a href='{html.escape(full, quote=True)}' target='_blank' "
                      f"rel='noopener'>open the picture</a></span></div>")
+    if d.get("inside_missing"):
+        parts.append(f"<div class='f'><span class='k'>Inside it</span>"
+                     f"<span class='v'>{html.escape(d['inside_missing'])}</span></div>")
     if original:
         lbl, link = (("Inside it", "open what is inside") if plistmedia.has_media(d)
                      else ("Original file", "open the original"))
