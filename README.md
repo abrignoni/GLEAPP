@@ -220,7 +220,9 @@ grep -v opencv requirements.txt > /tmp/req.txt
 ```
 
 FFmpeg support is kept: `cv2.getBuildInformation()` still reports `FFMPEG: YES`, and
-no GPL codec is in the tree. `packaging/gleapp.spec` refuses to build if one appears.
+no GPL codec is in the tree. GLEAPP does not use Python's `readline` module, so the
+downloads leave it and libreadline out. `packaging/gleapp.spec` refuses to build if one of
+these libraries appears.
 Windows needs none of this. Its OpenCV wheel ships one FFmpeg DLL built without
 `--enable-gpl`, whose only external codecs are libopenh264, libvpx and libaom.
 
