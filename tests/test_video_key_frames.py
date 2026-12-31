@@ -345,6 +345,33 @@ def test_the_index_is_given_without_the_hidden_tracks():
     assert b"hev1" in left and b"av01" not in left
 
 
+@pytest.mark.parametrize("size", [0, 1, 7, 8, 9, 200, 0x7FFFFFFF, 0xFFFFFFFF])
+@pytest.mark.parametrize("track", [0, 1])
+def test_a_track_with_a_wrong_size_ends_nothing(tmp_path, track, size):
+    # pylint: disable=protected-access
+    data = bytearray((FIXTURES / "two-hevc-first-av1.mp4").read_bytes())
+    at = [i for i in range(len(data)) if data[i:i + 4] == b"trak"][track] - 4
+    data[at:at + 4] = struct.pack(">I", size)
+    path = _write(tmp_path, bytes(data))
+    hide = keyframes._other_tracks(str(path))
+    with keyframes._Hiding(str(path), hide) as f:
+        assert len(f.index()) <= len(keyframes._index(str(path))[0])
+    keyframes.pictures(path, 6)
+
+
+def test_a_cut_index_ends_nothing(tmp_path):
+    # pylint: disable=protected-access
+    data = (FIXTURES / "two-hevc-first-av1.mp4").read_bytes()
+    start = data.index(b"moov") - 4
+    for end in range(start, len(data), 7):
+        # cut short, and cut with the box saying so, which is read as whole
+        said = struct.pack(">I", max(end - start, 8)) + data[start + 4:max(end, start + 8)]
+        for cut in (data[:end], data[:start] + said):
+            path = str(_write(tmp_path, cut))
+            with keyframes._Hiding(path, keyframes._other_tracks(path)) as f:
+                f.index()
+
+
 def test_a_file_read_with_bytes_hidden_is_otherwise_the_same(tmp_path):
     path = _write(tmp_path, bytes(range(100)))
     want = bytes(range(10)) + b"free" + bytes(range(14, 99)) + b"\x11"
