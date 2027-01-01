@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 from .vendor import exoprobe
 
@@ -168,6 +168,39 @@ def _kind_from_magic(h: bytes) -> str:
     return "other"
 
 
+def kind_in_list(ext: str, head: bytes, size: int, read: Callable[[], bytes],
+                 unread: list | None = None) -> str:
+    """``image`` or ``video`` for a file without an extension that is a binary property
+    list with one inside it, as apps keep cached pictures and videos (gleapp/plistmedia.py),
+    else ``other``. ``read`` gives the whole file and is called only for such a list.
+
+    Never raises, so one list cannot stop an ingest. A list that is damaged or larger
+    than plistmedia opens is ``other``, and so is one that could not be read, or not to
+    its end, whose error goes into ``unread`` for the caller to record. So is one with
+    sound only or a piece of a video, since nothing can be drawn from it.
+    """
+    if head[:8] != b"bplist00" or ext not in ("", "."):
+        return "other"
+    from . import plistmedia  # it imports this module
+    if size > plistmedia.MAX_LIST_BYTES:
+        return "other"
+    try:
+        data = read()
+        if len(data) < size:
+            short = OSError(f"read {len(data)} of {size} bytes of a property list")
+            short.reason = "short read"
+            raise short
+    except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+        if unread is not None:
+            unread.append(exc)
+        return "other"
+    try:
+        found = plistmedia.look_in(data)
+    except Exception:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+        return "other"
+    return found.kind if found.kind in ("image", "video") and not found.error else "other"
+
+
 def _head(path: str | Path, n: int = 16) -> bytes:
     """The first ``n`` bytes of ``path``, or empty when it cannot be read."""
     try:
@@ -184,6 +217,14 @@ def sniff_kind(path: str | Path) -> str:
     by hash) and files with a wrong/missing extension.
     """
     return _kind_from_magic(_head(path))
+
+
+def _file_in_list(path: Path, ext: str, head: bytes, unread: list | None = None) -> str:
+    """``kind_in_list`` for a file on disk."""
+    try:
+        return kind_in_list(ext, head, path.stat().st_size, path.read_bytes, unread)
+    except OSError:
+        return "other"
 
 
 @dataclass
@@ -226,12 +267,18 @@ def scan(
             if kind == "other":
                 # extension says nothing - look at the bytes (Snapchat's
                 # SCContent cache and many app caches drop the extension)
-                sniffed = sniff_kind(fp)
+                head = _head(fp)
+                unread: list = []
+                sniffed = _kind_from_magic(head)
+                if sniffed == "other":
+                    sniffed = _file_in_list(fp, ext, head, unread)
                 if sniffed != "other":
                     kind = sniffed
-                elif documents and is_document(name, _head(fp)):
+                elif documents and is_document(name, head):
                     kind = "archive"
-                elif not include_other and not is_search_index_name(name):
+                # a list that could not be read is kept, so that processing, which reads
+                # it again, records the error with its name
+                elif not include_other and not unread and not is_search_index_name(name):
                     continue
             try:
                 st = fp.stat()
@@ -258,6 +305,8 @@ def _one(fp: Path, root: Path, *, documents: bool = False) -> Iterator[Discovere
         kind = "other"
     if kind == "other":
         kind = sniff_kind(fp)
+    if kind == "other":
+        kind = _file_in_list(fp, fp.suffix, _head(fp))
     if kind == "other" and documents and is_document(fp.name, _head(fp)):
         kind = "archive"
     yield Discovered(

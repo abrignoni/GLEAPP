@@ -78,6 +78,7 @@ import collections
 import contextlib
 import csv
 import errno
+import functools
 import hashlib
 import io
 import itertools
@@ -95,7 +96,7 @@ from pathlib import Path, PurePosixPath
 from . import storage_views
 from .ingest import (ARCHIVE_EXTS, IMAGE_EXTS, VIDEO_EXTS, _kind_from_magic,
                      is_appledouble, is_appledouble_name, is_exoplayer_cache_name,
-                     is_document, is_search_index_name)
+                     is_document, is_search_index_name, kind_in_list)
 from .vendor import ewfprobe, mediacarve, qnxprobe
 
 _SLUG = re.compile(r"[^A-Za-z0-9._-]+")
@@ -2959,6 +2960,11 @@ def _walk_reader(w, node: int, size: int):
     return _Reader()
 
 
+def _walk_bytes(w, node: int, size: int) -> bytes:
+    """All of a walked file."""
+    return b"".join(w.read_file(node, size))
+
+
 def _walk_head(w, node: int, size: int, want: int = 16) -> bytes:
     """The first bytes of a walked file, for the content sniff."""
     got = b""
@@ -3536,10 +3542,15 @@ def _ingest_zip(case, src, zip_path: Path, *, count: int, progress) -> int:
                 with zf.open(info) as fh:
                     head = fh.read(16)
                 kind = _kind_from_magic(head)
+                unread: list = []
+                if kind == "other" and not _only_documents(src):
+                    kind = kind_in_list(ext, head, info.file_size,
+                                        functools.partial(zf.read, info), unread)
                 if kind == "other" and getattr(src, "documents", False) and is_document(name, head):
                     kind = "archive"
                     is_doc = True
                 if kind == "other" and not src.include_other and not is_search_index_name(name):
+                    tally.failed += len(unread)
                     continue
             if _only_documents(src) and not is_doc:
                 continue
@@ -3945,9 +3956,20 @@ def _verify_logical(case, name: str, img, lock, limit: int = 20,
     return problems
 
 
-def _logical_kind(src, name: str, ext: str, head: bytes) -> tuple:
+def _entry_bytes(img, lock, entry) -> bytes:
+    """All of a logical entry."""
+    out = []
+    with lock, img.open_entry(entry) as fin:
+        while chunk := fin.read(1 << 20):
+            out.append(chunk)
+    return b"".join(out)
+
+
+def _logical_kind(src, name: str, ext: str, head: bytes, size: int, read,
+                  failures: list) -> tuple:
     """``(kind, is_document)`` of an entry, or ``(None, False)`` when it is not kept, by
-    the rules a tar member is decided by."""
+    the rules a tar member is decided by. ``read`` gives the whole entry, and the error
+    when it cannot goes into ``failures``."""
     is_doc = False
     if ext in IMAGE_EXTS:
         kind = "image"
@@ -3963,6 +3985,8 @@ def _logical_kind(src, name: str, ext: str, head: bytes) -> tuple:
         kind = "other"
     if kind == "other":
         kind = _kind_from_magic(head)
+        if kind == "other" and not _only_documents(src):
+            kind = kind_in_list(ext, head, size, read, failures)
         if kind == "other" and getattr(src, "documents", False) and is_document(name, head):
             kind = "archive"
             is_doc = True
@@ -4119,9 +4143,14 @@ def _register_logical(case, src, path: Path, img, lock, count: int, progress,
             head, head_failed = b"", True
             unread[position] = (name, _read_failure(exc))
         ext = PurePosixPath(name).suffix.lower()
-        kind, _is_doc = _logical_kind(src, name, ext, head)
+        failures: list = []
+        kind, _is_doc = _logical_kind(src, name, ext, head, entry.size,
+                                      functools.partial(_entry_bytes, img, lock, entry),
+                                      failures)
+        if failures:
+            unread[position] = (name, _read_failure(failures[0]))
         if kind is None:
-            tally.failed += head_failed
+            tally.failed += head_failed or bool(failures)
         else:
             todo.append((position, entry, name, kind, ext,
                          _staged_path(case.staged_dir, slug, member), head_failed))
@@ -4595,12 +4624,17 @@ def _ingest_image_walk(case, src, image_path: Path, fmt: str, *, count: int,
                         kind = "other"
                     if kind == "other":
                         kind = _kind_from_magic(head)
+                        unread: list = []
+                        if kind == "other" and not _only_documents(src):
+                            kind = kind_in_list(ext, head, fsize, functools.partial(
+                                _walk_bytes, walker, node, fsize), unread)
                         if (kind == "other" and getattr(src, "documents", False)
                                 and is_document(path, head)):
                             kind = "archive"
                             is_doc = True
                         if (kind == "other" and not src.include_other
                                 and not is_search_index_name(path)):
+                            tally.failed += len(unread)
                             continue
                     if _only_documents(src) and not is_doc:
                         continue
@@ -5090,6 +5124,12 @@ def _tar_name(member: tarfile.TarInfo) -> str:
     return name
 
 
+def _rest_of_member(fin, head: bytes, taken: list) -> bytes:
+    """All of a tar member whose ``head`` was read already, kept in ``taken`` too."""
+    taken.append(head + fin.read())
+    return taken[0]
+
+
 def _ingest_tar(case, src, tar_path: Path, fmt: str, *, count: int, progress) -> int:
     """One streaming pass: header, first bytes and data offset of every member, and the
     copy itself when staging. A compressed tar is staged whatever the source asked,
@@ -5142,10 +5182,17 @@ def _ingest_tar(case, src, tar_path: Path, fmt: str, *, count: int, progress) ->
                 kind = "other"
             if kind == "other":
                 kind = _kind_from_magic(head)
+                unread: list = []
+                if kind == "other" and fin is not None and not _only_documents(src):
+                    taken: list = []                # the stream cannot go back for the copy
+                    kind = kind_in_list(ext, head, member.size, functools.partial(
+                        _rest_of_member, fin, head, taken), unread)
+                    head = taken[0] if taken else head
                 if kind == "other" and getattr(src, "documents", False) and is_document(name, head):
                     kind = "archive"
                     is_doc = True
                 if kind == "other" and not src.include_other and not is_search_index_name(name):
+                    tally.failed += len(unread)
                     continue
             if _only_documents(src) and not is_doc:
                 continue
@@ -5973,7 +6020,12 @@ def recover_deleted(case, name: str, *, progress=None) -> tuple[int, set]:
                     kind = "other"
                 if kind == "other":
                     kind = _kind_from_magic(head)
+                    unread: list = []
+                    if kind == "other" and not (max_bytes and e.size > max_bytes):
+                        kind = kind_in_list(ext, head, e.size, functools.partial(
+                            _deleted_bytes, walker, e), unread)
                     if kind == "other":
+                        tally.failed += len(unread)
                         continue                     # not media; deleted recovery is media triage
                 if max_bytes and e.size > max_bytes:
                     tally.skipped_size += 1
@@ -6090,6 +6142,11 @@ def _flash_first_offset(walker, entry) -> int | None:
             if node["doff"] == 0 and node["dsize"]:
                 return node["off"] + 68 if node["compr"] == 0 else None
     return None
+
+
+def _deleted_bytes(walker, entry) -> bytes:
+    """All of a recovered deleted file."""
+    return b"".join(walker.read_deleted(entry))
 
 
 class _DeletedReader:

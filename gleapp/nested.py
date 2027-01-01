@@ -35,7 +35,7 @@ from typing import Callable, Iterator
 
 from . import archive, docmedia, thumbcache
 from .ingest import (ARCHIVE_EXTS, _kind_from_magic, classify, is_appledouble, is_document,
-                     is_exoplayer_cache_name, is_search_index_name)
+                     is_exoplayer_cache_name, is_search_index_name, kind_in_list)
 
 # A single member larger than this is skipped rather than written into the case.
 MAX_MEMBER_BYTES = 2 * 1024 ** 3
@@ -76,7 +76,7 @@ _ZIP_MAGIC = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
 # reader a new format, or changes which members are kept, has to raise it: a mark
 # from another generation is ignored, so every container that gave nothing is opened
 # once more by the build that might get something from it.
-MARK_GENERATION = 3            # 3: .emf became an image extension
+MARK_GENERATION = 4            # 4: property lists without an extension are looked into
 _BITS = 0xFF
 OPENED = 1                    # its members were looked at
 OPENED_WITH_OTHER = 2         # ... and files that are not media were kept (include_other)
@@ -304,6 +304,8 @@ def _member_kind(name: str, data: bytes, documents: bool = False) -> tuple[str, 
     kind = classify(ext)
     if kind == "other" or (kind != "other" and is_appledouble(name, data[:16])):
         kind = _kind_from_magic(data[:16])
+    if kind == "other":
+        kind = kind_in_list(ext, data[:16], len(data), lambda: data)
     if kind == "other" and documents and is_document(name, data[:16]):
         kind = "archive"
     if kind == "archive" and not ext:
