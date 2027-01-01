@@ -175,9 +175,9 @@ def kind_in_list(ext: str, head: bytes, size: int, read: Callable[[], bytes],
     else ``other``. ``read`` gives the whole file and is called only for such a list.
 
     Never raises, so one list cannot stop an ingest. A list that is damaged or larger
-    than plistmedia opens is ``other``, and so is one that could not be read, whose error
-    goes into ``unread`` for the caller to count. So is one with sound only or a piece
-    of a video, since nothing can be drawn from it.
+    than plistmedia opens is ``other``, and so is one that could not be read, or not to
+    its end, whose error goes into ``unread`` for the caller to record. So is one with
+    sound only or a piece of a video, since nothing can be drawn from it.
     """
     if head[:8] != b"bplist00" or ext not in ("", "."):
         return "other"
@@ -186,6 +186,10 @@ def kind_in_list(ext: str, head: bytes, size: int, read: Callable[[], bytes],
         return "other"
     try:
         data = read()
+        if len(data) < size:
+            short = OSError(f"read {len(data)} of {size} bytes of a property list")
+            short.reason = "short read"
+            raise short
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         if unread is not None:
             unread.append(exc)
@@ -215,10 +219,10 @@ def sniff_kind(path: str | Path) -> str:
     return _kind_from_magic(_head(path))
 
 
-def _file_in_list(path: Path, ext: str, head: bytes) -> str:
+def _file_in_list(path: Path, ext: str, head: bytes, unread: list | None = None) -> str:
     """``kind_in_list`` for a file on disk."""
     try:
-        return kind_in_list(ext, head, path.stat().st_size, path.read_bytes)
+        return kind_in_list(ext, head, path.stat().st_size, path.read_bytes, unread)
     except OSError:
         return "other"
 
@@ -264,14 +268,17 @@ def scan(
                 # extension says nothing - look at the bytes (Snapchat's
                 # SCContent cache and many app caches drop the extension)
                 head = _head(fp)
+                unread: list = []
                 sniffed = _kind_from_magic(head)
                 if sniffed == "other":
-                    sniffed = _file_in_list(fp, ext, head)
+                    sniffed = _file_in_list(fp, ext, head, unread)
                 if sniffed != "other":
                     kind = sniffed
                 elif documents and is_document(name, head):
                     kind = "archive"
-                elif not include_other and not is_search_index_name(name):
+                # a list that could not be read is kept, so that processing, which reads
+                # it again, records the error with its name
+                elif not include_other and not unread and not is_search_index_name(name):
                     continue
             try:
                 st = fp.stat()

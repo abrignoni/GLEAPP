@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from ewfwriter import write_ewf                        # pylint: disable=import-error
 from fatwriter import build_fat32                      # pylint: disable=import-error
-from gleapp import archive, hashdb, hashstore, lava, plistmedia, report, stash
+from gleapp import archive, hashdb, hashstore, lava, nested, pipeline, plistmedia, report, stash
 from gleapp.case import Source, open_case
 from gleapp.ingest import kind_in_list
 from gleapp.pipeline import ingest_sources, process, rematch_hashes
@@ -730,6 +730,44 @@ def test_a_list_that_cannot_be_read_is_counted_and_the_rest_is_listed(bare, tmp_
     c.close()
 
 
+def test_a_list_in_a_folder_that_cannot_be_read_is_listed_with_the_error(
+        bare, tmp_path, monkeypatch):
+    ev = tmp_path / "ev"
+    ev.mkdir()
+    for n in ("bad", "nothing", "video"):
+        (ev / n).write_bytes(bare["video" if n == "bad" else n])
+
+    def fails(*_a, **_k):
+        raise OSError(5, "Input/output error")
+    real = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda p: fails() if p.name == "bad" else real(p))
+    c = open_case(tmp_path / "case", create=True)
+    ingest_sources(c, [Source("ev", str(ev))])
+    assert {r["rel_path"]: r["kind"] for r in c.db.iter_files()} == {
+        "bad": "other", "video": "video"}
+    hashes = pipeline.crypto_hashes
+    monkeypatch.setattr(pipeline, "crypto_hashes",
+                        lambda p, *a: fails() if Path(p).name == "bad" else hashes(p, *a))
+    process(c, workers=1, similar=False)
+    assert "Input/output error" in _row(c, "bad")["error"] and not _row(c, "video")["error"]
+    c.close()
+
+
+def test_an_archive_an_earlier_version_got_nothing_from_is_opened_again(
+        bare, tmp_path, monkeypatch):
+    (tmp_path / "ev").mkdir()
+    (tmp_path / "ev" / "in.zip").write_bytes(_nested(io.BytesIO(), {"picture": bare["picture"]}))
+    c = open_case(tmp_path / "case", create=True)
+    with monkeypatch.context() as earlier:
+        earlier.setattr(nested, "MARK_GENERATION", 3)
+        earlier.setattr(nested, "kind_in_list", lambda *a: "other")
+        ingest_sources(c, [Source("ev", str(tmp_path / "ev"))])
+    assert [r["kind"] for r in c.db.iter_files()] == ["archive"]
+    nested.expand_containers(c)
+    assert sorted(r["kind"] for r in c.db.iter_files()) == ["archive", "image"]
+    c.close()
+
+
 def test_what_is_read_whole_while_listing_has_a_limit(bare, monkeypatch):
     data, asked = bare["picture"], []
 
@@ -750,6 +788,10 @@ def test_what_is_read_whole_while_listing_has_a_limit(bare, monkeypatch):
         def fails(error=error):
             raise error
         assert kind(get=fails) == "other"
+    # a read that ends early is a failure too, not a list with nothing inside
+    unread = []
+    assert kind_in_list("", data[:16], len(data), lambda: data[:-9], unread) == "other"
+    assert unread[0].reason == "short read"
 
 
 def test_a_list_cut_anywhere_never_stops_the_listing(bare):
